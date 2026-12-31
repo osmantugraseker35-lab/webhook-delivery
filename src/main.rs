@@ -20,8 +20,20 @@ struct Options {
     /// Her yetkiye sahip kurulum anahtarı, en az 16 karakter. Yönetici ekledikten sonra verilmeyebilir
     #[arg(long, env = "KANCA_TOKEN", hide_env_values = true)]
     token: Option<String>,
+    /// Veritabanı anahtarının dosyası. KANCA_DB_KEY verilmişse kullanılmaz
+    #[arg(long, env = "KANCA_KEY_FILE")]
+    key_file: Option<PathBuf>,
+    /// HTTPS sertifikası (PEM, zinciriyle). Dosya yenilenince yeniden başlatmadan alınır
+    #[arg(long, env = "KANCA_TLS_CERT", requires = "tls_key")]
+    tls_cert: Option<PathBuf>,
+    /// HTTPS sertifikasının özel anahtarı (PEM)
+    #[arg(long, env = "KANCA_TLS_KEY", requires = "tls_cert")]
+    tls_key: Option<PathBuf>,
+    /// TLS olmadan dışarıya açılmayı kabul et. Yalnızca önünde TLS'li ters vekil ya da kapalı bir ağ varsa
+    #[arg(long, env = "KANCA_PLAIN_HTTP")]
+    plain_http: bool,
     /// Kurmadan dene: geçici veritabanı, hazır alıcılar ve örnek olaylarla açılır, kapanınca silinir
-    #[arg(long, conflicts_with_all = ["db", "token"])]
+    #[arg(long, conflicts_with_all = ["db", "token", "tls_cert"])]
     dene: bool,
     /// Denerken paneli tarayıcıda açma
     #[arg(long, requires = "dene")]
@@ -87,8 +99,21 @@ async fn run(mut options: Options) -> kanca::Result<()> {
     if options.allow_private && !options.dene {
         tracing::warn!("iç ağ adreslerine gönderim açık, bunu canlı ortamda kullanma");
     }
+    let tls = options.tls_cert.zip(options.tls_key).map(|(cert, key)| kanca::Tls { cert, key });
+    if tls.is_none() && !options.addr.ip().is_loopback() {
+        if !options.plain_http {
+            return Err(kanca::Error::Invalid(
+                "Dışarıya TLS'siz açılmıyor: --tls-cert ve --tls-key ver. Önünde TLS'li bir ters vekil varsa \
+                 --plain-http (ya da KANCA_PLAIN_HTTP=true) ile bunu kabul et."
+                    .into(),
+            ));
+        }
+        tracing::warn!("sunucu ağa açık ve TLS yok, anahtarlar düz metin gider");
+    }
     let listener = TcpListener::bind(options.addr).await?;
     let address = listener.local_addr()?;
+    // Deneme verisi kapanınca silinir, anahtarı da bellekte kalır.
+    let given = if options.dene { Some(kanca::demo::key()) } else { std::env::var("KANCA_DB_KEY").ok() };
     let config = kanca::Config {
         db: options.db,
         token: token.clone(),
@@ -101,9 +126,13 @@ async fn run(mut options: Options) -> kanca::Result<()> {
         retention: options.retention,
         secret_overlap: options.secret_overlap,
         takeover: options.takeover,
+        key: kanca::KeySource { given: given.filter(|key| !key.is_empty()), file: options.key_file },
+        tls,
+        local_only: false,
     };
+    let scheme = if config.tls.is_some() { "https" } else { "http" };
     let server = kanca::start(config, listener).await?;
-    tracing::info!("http://{address} dinleniyor");
+    tracing::info!("{scheme}://{address} dinleniyor");
     if let Some(token) = token.filter(|_| options.dene) {
         let server = format!("http://{address}");
         kanca::demo::fill(&server, &token).await?;

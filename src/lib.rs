@@ -11,10 +11,13 @@ mod sender;
 mod share;
 pub mod signature;
 mod store;
+mod tls;
 mod users;
 pub mod util;
+mod vault;
 
 use std::collections::HashSet;
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,6 +28,8 @@ use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
 pub use error::{Error, Result};
+pub use tls::Tls;
+pub use vault::KeySource;
 
 const CLEANUP_EVERY: Duration = Duration::from_secs(60);
 const CLEANUP_BATCH: usize = 500;
@@ -43,6 +48,12 @@ pub struct Config {
     pub secret_overlap: Duration,
     /// Aynı veritabanındaki bir sunucu bu kadar süre haber vermezse işleri ötekilere geçer.
     pub takeover: Duration,
+    /// Veritabanını açan ana anahtarın kaynağı.
+    pub key: KeySource,
+    /// Verilirse sunucu HTTPS sunar.
+    pub tls: Option<Tls>,
+    /// Yalnızca bu makineden, kendi adresiyle gelen istekler kabul edilir. Ters vekil arkasında kapalı kalmalı.
+    pub local_only: bool,
 }
 
 pub struct Server {
@@ -53,6 +64,15 @@ pub struct Server {
 }
 
 impl Server {
+    /// `until` tamamlanınca düzgün kapanır. Sunucu ondan önce kendiliğinden durursa hata döner.
+    pub async fn run(mut self, until: impl Future<Output = ()>) -> Result<()> {
+        tokio::select! {
+            () = until => self.stop().await,
+            result = &mut self.http => Err(Error::Internal(format!("http sunucusu durdu: {result:?}"))),
+            result = &mut self.dispatcher => Err(Error::Internal(format!("dağıtıcı durdu: {result:?}"))),
+        }
+    }
+
     /// Yeni istek almayı bırakır, yoldaki gönderimlerin bitmesini bekler.
     pub async fn stop(self) -> Result<()> {
         let _ = self.stop.send(true);
@@ -64,7 +84,7 @@ impl Server {
 }
 
 pub async fn start(config: Config, listener: TcpListener) -> Result<Server> {
-    let db = db::Db::open(&config.db, store::SCHEMA, share::CLEAR)?;
+    let db = db::Db::open(&config.db, store::SCHEMA, share::CLEAR, &config.key)?;
     if config.token.is_none() && !db.read(users::has_admin).await? {
         return Err(Error::Invalid("Yönetici yok. İlk açılışta KANCA_TOKEN ver, sonra panelden yönetici ekle.".into()));
     }
@@ -84,6 +104,7 @@ pub async fn start(config: Config, listener: TcpListener) -> Result<Server> {
             name: server_name(&listener)?,
             started: util::now(),
             takeover: config.takeover,
+            others: Default::default(),
         },
         writes: db::Db::watch(&config.db)?,
     };
@@ -101,13 +122,24 @@ pub async fn start(config: Config, listener: TcpListener) -> Result<Server> {
     let me = dispatcher.me.clone();
     db.write(move |db| share::share(db, &me, &HashSet::new(), false, util::now())).await?;
 
+    let mut router = api::router(Arc::new(shared));
+    if config.local_only {
+        router = api::local_only(router, listener.local_addr()?.port());
+    }
     let mut http_stop = stopped.clone();
-    let http = axum::serve(listener, api::router(Arc::new(shared))).with_graceful_shutdown(async move {
+    let shutdown = async move {
         let _ = http_stop.wait_for(|stop| *stop).await;
-    });
+    };
+    let http = match &config.tls {
+        None => tokio::spawn(axum::serve(listener, router).with_graceful_shutdown(shutdown).into_future()),
+        Some(tls) => {
+            let listener = tls::Listener::new(listener, tls)?;
+            tokio::spawn(axum::serve(listener, router).with_graceful_shutdown(shutdown).into_future())
+        }
+    };
     Ok(Server {
         stop,
-        http: tokio::spawn(http.into_future()),
+        http,
         dispatcher: tokio::spawn(dispatcher.run(inbox, stopped)),
         cleaner: tokio::spawn(clean(db, config.retention)),
     })

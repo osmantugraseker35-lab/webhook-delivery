@@ -17,6 +17,13 @@ use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 
 use crate::error::{Error, Result};
+use crate::vault::{KeySource, Vault, WRONG_KEY};
+
+const SEAL: &str = include_str!("seal.sql");
+/// `user_version`: 0 düz metin, 1 şifrelendi ama eski sayfalar silinmedi, 2 tamam.
+const SEALED: i64 = 1;
+const CLEAN: i64 = 2;
+const OLD_SERVER: &str = "Veritabanını eski sürüm bir kanca kullanıyor, önce onu kapat.";
 
 const MAX_BATCH: usize = 512;
 const QUEUE: usize = 4096;
@@ -46,10 +53,26 @@ struct Readers {
 
 impl Db {
     /// `first`, dosyayı o sırada başka hiçbir süreç kullanmıyorsa çalışır.
-    pub fn open(path: &Path, schema: &str, first: &str) -> Result<Db> {
-        let lock = lock(path, || prepare(path, schema)?.execute_batch(first).map_err(Error::from))?;
-        let connection = prepare(path, schema)?;
-        let idle = (0..READERS).map(|_| reader(path)).collect::<Result<_, _>>()?;
+    pub fn open(path: &Path, schema: &str, first: &str, keys: &KeySource) -> Result<Db> {
+        // Şifreli bir veritabanı için yeni anahtar üretilmez.
+        let vault = Vault::open(keys, path, version_of(path)? == 0)?;
+        let lock = lock(path, || {
+            let mut connection = prepare(path, &vault)?;
+            upgrade(&mut connection, schema)?;
+            connection.execute_batch(first).map_err(Error::from)
+        })?;
+        let connection = prepare(path, &vault)?;
+        if version(&connection)? < SEALED {
+            return Err(Error::Conflict(OLD_SERVER.into()));
+        }
+        check(&connection)?;
+        let idle = (0..READERS)
+            .map(|_| {
+                let connection = reader(path)?;
+                vault.register(&connection)?;
+                Ok(connection)
+            })
+            .collect::<Result<_>>()?;
         let (writer, jobs) = mpsc::channel(QUEUE);
         thread::Builder::new().name("yazar".into()).spawn(move || write_loop(connection, jobs))?;
         Ok(Db {
@@ -156,14 +179,76 @@ fn closed() -> Error {
     Error::Internal("veritabanı kapandı".into())
 }
 
-fn prepare(path: &Path, schema: &str) -> Result<Connection> {
+fn version(connection: &Connection) -> Result<i64> {
+    Ok(connection.query_row("PRAGMA user_version", [], |row| row.get(0))?)
+}
+
+fn version_of(path: &Path) -> Result<i64> {
+    if !path.exists() {
+        return Ok(0);
+    }
+    let mut connection = Connection::open(path)?;
+    connection.busy_handler(Some(wait_turn))?;
+    version(&connection)
+}
+
+fn check(connection: &Connection) -> Result<()> {
+    let sql = r#"SELECT unseal("check", 'vault.check') FROM vault"#;
+    connection.query_row(sql, [], |row| row.get::<_, String>(0)).map_err(|_| Error::Invalid(WRONG_KEY.into()))?;
+    Ok(())
+}
+
+/// Dosyayı başka kimse kullanmazken çalışır. Şifreleme tek işlemdedir, yarıda kesilirse hiçbir şey değişmez.
+fn upgrade(connection: &mut Connection, schema: &str) -> Result<()> {
+    let found = version(connection)?;
+    if found >= SEALED {
+        // Yanlış anahtarla hiçbir şey yazılmasın.
+        check(connection)?;
+    }
+    if found == CLEAN {
+        connection.execute_batch(schema)?;
+        add_log_owner(connection)?;
+        return keep_ids(connection, schema);
+    }
+    if found == 0 {
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let old_log = "SELECT EXISTS (SELECT 1 FROM pragma_table_info('log') WHERE name = 'at')";
+        if transaction.query_row(old_log, [], |row| row.get(0))? {
+            transaction
+                .execute_batch("DROP INDEX IF EXISTS log_at; ALTER TABLE log RENAME COLUMN at TO happened_at;")?;
+        }
+        transaction.execute_batch(schema)?;
+        transaction.execute_batch(SEAL)?;
+        transaction.execute(r#"INSERT INTO vault ("check") VALUES (seal('kanca', 'vault.check'))"#, [])?;
+        transaction.pragma_update(None, "user_version", SEALED)?;
+        transaction.commit()?;
+    }
+    add_log_owner(connection)?;
+    keep_ids(connection, schema)?;
+    // VACUUM'un ara dosyası diske yazılmasın.
+    connection.pragma_update(None, "temp_store", "MEMORY")?;
+    connection.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
+    connection.pragma_update(None, "user_version", CLEAN)?;
+    Ok(())
+}
+
+fn add_log_owner(connection: &Connection) -> Result<()> {
+    let missing = "SELECT NOT EXISTS (SELECT 1 FROM pragma_table_info('log') WHERE name = 'user_id')";
+    if connection.query_row(missing, [], |row| row.get(0))? {
+        connection.execute_batch("ALTER TABLE log ADD COLUMN user_id TEXT NOT NULL DEFAULT ''")?;
+    }
+    Ok(())
+}
+
+fn prepare(path: &Path, vault: &Vault) -> Result<Connection> {
     let mut connection = Connection::open(path)?;
     connection.busy_handler(Some(wait_turn))?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
     connection.pragma_update(None, "synchronous", "FULL")?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
-    connection.execute_batch(schema)?;
-    keep_ids(&mut connection, schema)?;
+    // Silinen satırın baytları dosyada kalmasın.
+    connection.pragma_update(None, "secure_delete", "ON")?;
+    vault.register(&connection)?;
     connection.set_prepared_statement_cache_capacity(64);
     Ok(connection)
 }
@@ -232,7 +317,7 @@ fn lock(path: &Path, first: impl Fn() -> Result<()>) -> Result<File> {
             return Ok(file);
         }
         if begin.elapsed() > LOCK_WAIT {
-            return Err(Error::Conflict("Veritabanını eski sürüm bir kanca kullanıyor, önce onu kapat.".into()));
+            return Err(Error::Conflict(OLD_SERVER.into()));
         }
         thread::sleep(Duration::from_millis(10));
     }
@@ -286,7 +371,8 @@ mod tests {
     use super::*;
 
     fn open(path: &Path) -> Db {
-        Db::open(path, crate::store::SCHEMA, crate::share::CLEAR).unwrap()
+        let keys = KeySource { given: Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into()), file: None };
+        Db::open(path, crate::store::SCHEMA, crate::share::CLEAR, &keys).unwrap()
     }
 
     async fn count(db: &Db) -> Result<i64> {

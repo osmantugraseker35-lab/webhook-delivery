@@ -10,6 +10,18 @@ Tek dosya çalışır, ayrı bir veritabanı ya da kuyruk istemez. Rust ile yaz�
 
 *[English summary below.](#english)*
 
+## İndir
+
+Windows için [kanca-masaustu.exe](https://github.com/osmantugraseker35-lab/kanca/releases/latest/download/kanca-masaustu.exe): kurulum istemez, çift tıklayınca sunucu başlar ve panel kendi penceresinde açılır. Pencereyi kapatınca sunucu da kapanır.
+
+- Sunucu yalnızca `127.0.0.1` dinler. Adres pencere başlığında yazar; 8080 doluysa boş bir port seçilir ve sonraki açılışlarda o kullanılır.
+- Panel üstündeki düğmeyle açık ve koyu tema arasında geçilir, seçim hatırlanır; seçmediysen sistem ayarına uyar.
+- Panel anahtar sormaz. Kendi programından olay göndermek için **Yönetim** sayfasından "Uygulama" yetkili bir kullanıcı ekle, verilen anahtarı kullan.
+- Kayıtlar `%LOCALAPPDATA%\osmantugraseker35-lab\kanca\` altında durur.
+- Komut satırındaki gibi alıcılar `https` ve genel adres olmalı. Kendi makinendeki bir alıcıyı denemek için `KANCA_ALLOW_PRIVATE=true` ortam değişkenini ver.
+- Exe imzalı olmadığı için Windows ilk açılışta uyarır: **Ek bilgi**, sonra **Yine de çalıştır**.
+- WebView2 ister (Windows 11'de hazır). Açılışta güncelleme için GitHub'a bağlanır.
+
 ## Denemek için
 
 [Son sürümden](https://github.com/osmantugraseker35-lab/kanca/releases/latest) sistemine uygun dosyayı indir, aç ve çalıştır:
@@ -31,10 +43,32 @@ Docker ile:
 
 ```sh
 docker build -t kanca .
-docker run -p 8080:8080 -v kanca:/data -e KANCA_TOKEN=en-az-16-karakterlik-anahtar kanca
+docker run -p 127.0.0.1:8080:8080 -v kanca:/data -e KANCA_PLAIN_HTTP=true \
+  -e KANCA_TOKEN=en-az-16-karakterlik-anahtar -e KANCA_DB_KEY="$(cat db.key)" kanca
 ```
 
+`db.key` bir kez `openssl rand -base64 32 > db.key` ile üretilir; kaybolursa kayıtlar açılamaz.
+
 Panel `http://localhost:8080` adresinde açılır. Bütün ayarlar için `kanca --help`.
+
+Varsayılan adres `127.0.0.1:8080`. Başka bir adreste dinletmek için sertifika ver:
+
+```sh
+kanca --addr 0.0.0.0:8443 --tls-cert zincir.pem --tls-key anahtar.pem
+```
+
+TLS 1.2 ve 1.3 sunulur, sertifika dosyaları yenilenince yeniden başlatmadan alınır. Sertifikasız dışarı açılmaz. Önünde TLS'li bir ters vekil varsa (ya da Docker'da olduğu gibi kapalı bir ağdaysa) `--plain-http` ya da `KANCA_PLAIN_HTTP=true` ile bunu kabul edersin.
+
+## Gizlilik ve güvenlik
+
+- Kullanıcı adları, uç nokta adresleri ve açıklamaları, olay gövdeleri, alıcı cevapları ve hataları, denetim kaydındaki adlar ve imza anahtarları veritabanında XChaCha20-Poly1305 ile şifreli durur.
+- Şifresiz kalanlar: olay türleri, uç noktanın dinlediği türler, `Idempotency-Key` değerleri, zamanlar, durum kodları, sunucu adları (bilgisayar adı) ve kayıt kimlikleri.
+- Ana anahtar `KANCA_DB_KEY` ile verilir. Verilmezse bir dosyada üretilir: Windows'ta `%LOCALAPPDATA%\osmantugraseker35-lab\kanca\anahtar.bin` (DPAPI, yalnızca o Windows kullanıcısı açar), ötekilerde `~/.config/kanca/anahtar` (izin 600). `--key-file` ile yeri değiştirilir. Ayar klasörü yoksa (Docker) veritabanının yanına yazılır ve uyarılır; orada klasörü kopyalayan kayıtları da okur.
+- **Anahtar kaybolursa kayıtlar açılamaz.** Windows parolası dışarıdan sıfırlanırsa DPAPI anahtarı da gider. Yedek alıyorsan anahtarı ayrı sakla.
+- 0.3 veritabanı ilk açılışta kendiliğinden şifrelenir, yarıda kesilirse bir sonraki açılışta sürer. Önce eski sürümleri kapat; sonra geri dönülemez. Daha önce alınmış yedekler ve diskin silinmiş blokları düz metin kalır.
+- Panelin penceresi yalnızca `127.0.0.1` dinler, başka `Host` ya da `Origin` ile gelen isteği reddeder, kayıt klasörünü yalnızca senin hesabına açar. CORS açık değildir.
+- Dışarıya yalnızca senin eklediğin alıcılara ve (pencereli sürümde) açılışta güncelleme için GitHub'a bağlanır. Güncelleme isteğinde kullanıcı ya da kayıt bilgisi gitmez.
+- Aynı Windows hesabında çalışan başka bir program bu korumaların dışındadır.
 
 ## Kullanıcılar
 
@@ -144,6 +178,8 @@ Yazmaların hepsi tek iş parçacığından geçer. O sırada bekleyen işler te
 
 i5-11400F, Windows 11. İstemci, sunucu ve alıcı aynı makinede, uç nokta başına sınır 64. Kendi makinende ölçmek için `cargo run --release --example yuk`.
 
+Tablo 0.3 ile ölçüldü. 0.4'te şifreleme yüzünden 64 ve üstü istemcide aynı makinede %7-16 daha düşük çıktı.
+
 Dağıtıcı bellekte yalnızca her uç noktanın bir sonraki teslim zamanını ve yoldaki istekleri tutar. Sıranın kendisi veritabanındadır, bu yüzden yeniden başlatmanın özel bir kurtarma adımı yok.
 
 ## Testler
@@ -158,11 +194,15 @@ cargo test
 
 ## Sınırlar
 
-Sunucular aynı makinede olmak zorunda, makineler arası çoğaltma yok. Olay gövdesi en çok 256 KB. TLS'i kendisi sonlandırmaz, dışarı açacaksan önüne bir ters vekil koy. Kullanıcı uç noktaların hepsini görür, uç nokta başına yetki verilemez. 0.2 ve öncesi aynı veritabanını yeni sürümle birlikte açamaz, yükseltirken önce eskisini kapat.
+Sunucular aynı makinede olmak zorunda, makineler arası çoğaltma yok. Olay gövdesi en çok 256 KB. Kullanıcı uç noktaların hepsini görür, uç nokta başına yetki verilemez. 0.2 ve öncesi aynı veritabanını yeni sürümle birlikte açamaz, yükseltirken önce eskisini kapat.
 
 ## English
 
 A self-contained webhook delivery server: persist an event once, and kanca signs it ([Standard Webhooks](https://www.standardwebhooks.com/)), fans it out to matching endpoints, retries with backoff, disables dead endpoints and keeps a full attempt history. One Rust binary with embedded SQLite and a small web panel, no external queue.
+
+On Windows there is also [kanca-masaustu.exe](https://github.com/osmantugraseker35-lab/kanca/releases/latest/download/kanca-masaustu.exe), the same server and panel in its own window. It listens on `127.0.0.1` only (the address is in the title bar), needs no key for the panel, and keeps data under `%LOCALAPPDATA%\osmantugraseker35-lab\kanca\`. To publish from your own program, add an application user under **Yönetim** and use its key. The exe is unsigned, so Windows warns on first launch (**More info**, **Run anyway**). It needs WebView2 and checks GitHub for updates on start.
+
+**Privacy and security.** User names, endpoint URLs and descriptions, event bodies, receiver responses, audit log names and signing secrets are encrypted in the database (XChaCha20-Poly1305). Event types, idempotency keys, timestamps and status codes are not. The key comes from `KANCA_DB_KEY`, or is generated in a file (DPAPI on Windows, mode 600 elsewhere); **if you lose it, the data cannot be recovered**. A 0.3 database is encrypted on first start and cannot go back. The CLI listens on `127.0.0.1` by default; use `--tls-cert` and `--tls-key` to listen elsewhere, or `--plain-http` behind a TLS proxy. Outbound connections are only your endpoints and, for the Windows app, the GitHub update check.
 
 Try it without any setup: download a [release](https://github.com/osmantugraseker35-lab/kanca/releases/latest) and run `kanca --dene`. It opens a panel with sample receivers (one healthy, one flaky, one slow, one broken) and throws everything away on exit.
 

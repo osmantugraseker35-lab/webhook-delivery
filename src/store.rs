@@ -47,8 +47,11 @@ impl Endpoint {
     }
 }
 
-const SELECT_ENDPOINT: &str = "SELECT *, (SELECT COUNT(*) FROM deliveries d
-    WHERE d.endpoint = endpoints.id AND d.status = 'pending') AS pending FROM endpoints";
+const SELECT_ENDPOINT: &str = "SELECT id, unseal(url, 'endpoints.url:' || id) AS url,
+    unseal(description, 'endpoints.description:' || id) AS description,
+    events, enabled, disabled_reason, failing_since, created_at,
+    (SELECT COUNT(*) FROM deliveries d WHERE d.endpoint = endpoints.id AND d.status = 'pending') AS pending
+    FROM endpoints";
 
 pub fn endpoints(db: &Connection) -> Result<Vec<Endpoint>> {
     let mut statement = db.prepare_cached(&format!("{SELECT_ENDPOINT} ORDER BY id"))?;
@@ -72,7 +75,9 @@ pub struct NewEndpoint {
 
 pub fn add_endpoint(db: &Connection, new: &NewEndpoint, now: i64) -> Result<Endpoint> {
     db.execute(
-        "INSERT INTO endpoints (id, url, description, events, secret, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO endpoints (id, url, description, events, secret, created_at) VALUES (?1,
+         seal(?2, 'endpoints.url:' || ?1), seal(?3, 'endpoints.description:' || ?1), ?4,
+         seal(?5, 'endpoints.secret:' || ?1), ?6)",
         params![new.id, new.url, new.description, json(&new.events), new.secret, now],
     )?;
     endpoint(db, &new.id)
@@ -89,8 +94,8 @@ pub struct EndpointChange {
 pub fn change_endpoint(db: &Connection, id: &str, change: &EndpointChange) -> Result<Endpoint> {
     db.execute(
         "UPDATE endpoints SET
-            url = COALESCE(:url, url),
-            description = COALESCE(:description, description),
+            url = COALESCE(seal(:url, 'endpoints.url:' || :id), url),
+            description = COALESCE(seal(:description, 'endpoints.description:' || :id), description),
             events = COALESCE(:events, events),
             enabled = COALESCE(:enabled, enabled)
          WHERE id = :id",
@@ -115,19 +120,23 @@ pub fn change_endpoint(db: &Connection, id: &str, change: &EndpointChange) -> Re
 
 /// Silinen uç noktanın adresini döndürür.
 pub fn delete_endpoint(db: &Connection, id: &str) -> Result<String> {
-    db.query_row("DELETE FROM endpoints WHERE id = ?1 RETURNING url", [id], |row| row.get(0))
-        .optional()?
-        .ok_or(ENDPOINT)
+    let sql = "DELETE FROM endpoints WHERE id = ?1 RETURNING unseal(url, 'endpoints.url:' || id)";
+    db.query_row(sql, [id], |row| row.get(0)).optional()?.ok_or(ENDPOINT)
 }
 
 pub fn secret(db: &Connection, id: &str) -> Result<Vec<u8>> {
-    db.query_row("SELECT secret FROM endpoints WHERE id = ?1", [id], |row| row.get(0)).optional()?.ok_or(ENDPOINT)
+    let sql = "SELECT unseal(secret, 'endpoints.secret:' || id) FROM endpoints WHERE id = ?1";
+    db.query_row(sql, [id], |row| row.get(0)).optional()?.ok_or(ENDPOINT)
 }
 
 /// Yeni anahtara geçer. Eskisi `old_until` zamanına kadar imza atmayı sürdürür ki alıcı acele etmeden güncellesin.
 pub fn rotate_secret(db: &Connection, id: &str, new: &[u8], old_until: i64) -> Result<()> {
     let changed = db.execute(
-        "UPDATE endpoints SET old_secret = secret, old_secret_until = ?3, secret = ?2 WHERE id = ?1",
+        "UPDATE endpoints SET
+            old_secret = seal(unseal(secret, 'endpoints.secret:' || id), 'endpoints.old_secret:' || id),
+            old_secret_until = ?3,
+            secret = seal(?2, 'endpoints.secret:' || id)
+         WHERE id = ?1",
         params![id, new, old_until],
     )?;
     if changed == 0 { Err(ENDPOINT) } else { Ok(()) }
@@ -144,6 +153,7 @@ pub struct NewEvent {
     pub kind: String,
     /// Kullanıcının verdiği JSON, olduğu gibi.
     pub data: String,
+    /// Yayınlayanın kimliği ve `Idempotency-Key`, aralarında satır sonu (başlıkta geçemez).
     pub key: Option<String>,
 }
 
@@ -158,12 +168,17 @@ pub struct Published {
 pub fn publish(db: &Connection, event: &NewEvent, now: i64) -> Result<Published> {
     let digest = Sha256::new().chain_update(&event.kind).chain_update([0]).chain_update(&event.data).finalize();
     if let Some(key) = &event.key {
-        let known: Option<(String, Vec<u8>)> = db
-            .prepare_cached("SELECT id, digest FROM events WHERE key = ?1")?
-            .query_row([key], |row| Ok((row.get(0)?, row.get(1)?)))
+        // 0.3 anahtarları sahipsiz yazdı: aynı içerikle yinelenirse yine tanınır.
+        let bare = key.split_once('\n').map_or(key.as_str(), |(_, bare)| bare);
+        let known: Option<(String, bool)> = db
+            .prepare_cached(
+                "SELECT id, digest = mac(?2) FROM events WHERE key = ?1 OR (key = ?3 AND digest = mac(?2))
+                 ORDER BY key = ?1 DESC LIMIT 1",
+            )?
+            .query_row(params![key, &digest[..], bare], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()?;
-        if let Some((id, known)) = known {
-            if known != digest[..] {
+        if let Some((id, same)) = known {
+            if !same {
                 return Err(Error::Conflict("Bu anahtar başka bir olay için kullanılmış.".into()));
             }
             return Ok(Published { id, endpoints: Vec::new(), duplicate: true });
@@ -193,8 +208,11 @@ pub fn publish_to(db: &Connection, event: &NewEvent, endpoint_id: &str, now: i64
 
 fn insert_event(db: &Connection, event: &NewEvent, digest: &[u8], endpoints: &[String], now: i64) -> Result<()> {
     let body = format!(r#"{{"type":"{}","timestamp":"{}","data":{}}}"#, event.kind, iso8601(now), event.data);
-    db.prepare_cached("INSERT INTO events (id, type, body, key, digest, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?
-        .execute(params![event.id, event.kind, body, event.key, digest, now])?;
+    db.prepare_cached(
+        "INSERT INTO events (id, type, body, key, digest, created_at)
+         VALUES (?1, ?2, seal(?3, 'events.body:' || ?1), ?4, mac(?5), ?6)",
+    )?
+    .execute(params![event.id, event.kind, body, event.key, digest, now])?;
     let seq = db.last_insert_rowid();
     let mut statement =
         db.prepare_cached("INSERT INTO deliveries (event, endpoint, next_at, created_at) VALUES (?1, ?2, ?3, ?3)")?;
@@ -230,7 +248,9 @@ pub fn due(db: &Connection, me: &str, endpoint: &str, now: i64, limit: usize) ->
     }
     let rows = db
         .prepare_cached(
-            "SELECT d.id, e.id, e.body, p.url, p.secret, IIF(p.old_secret_until > ?2, p.old_secret, NULL)
+            "SELECT d.id, e.id, unseal(e.body, 'events.body:' || e.id), unseal(p.url, 'endpoints.url:' || p.id),
+                 unseal(p.secret, 'endpoints.secret:' || p.id),
+                 IIF(p.old_secret_until > ?2, unseal(p.old_secret, 'endpoints.old_secret:' || p.id), NULL)
              FROM deliveries d JOIN events e ON e.seq = d.event JOIN endpoints p ON p.id = d.endpoint
              WHERE d.endpoint = ?1 AND d.status = 'pending' AND d.next_at <= ?2 AND p.enabled = 1
              ORDER BY d.next_at, d.id LIMIT ?3",
@@ -289,7 +309,9 @@ pub fn record(db: &Connection, delivery: i64, outcome: &Outcome, policy: &Policy
     // Gönderilirken uç nokta silinmiş.
     let Some((endpoint, attempts, status)) = found else { return Ok(Verdict::Failed) };
     db.prepare_cached(
-        "INSERT INTO attempts (delivery, at, duration, status, error, response) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO attempts (id, delivery, at, duration, status, error, response)
+         SELECT n, ?1, ?2, ?3, ?4, seal(?5, 'attempts.error:' || n), seal(?6, 'attempts.response:' || n)
+         FROM (SELECT COALESCE(MAX(id), 0) + 1 AS n FROM attempts)",
     )?
     .execute(params![
         delivery,
@@ -389,7 +411,7 @@ impl Delivery {
 
 const SELECT_DELIVERY: &str = "SELECT d.id, e.id, e.type, d.endpoint, d.status, d.attempts,
     IIF(d.status = 'pending', d.next_at, NULL), d.created_at, d.finished_at,
-    (SELECT COALESCE(CAST(a.status AS TEXT), a.error) FROM attempts a WHERE a.delivery = d.id ORDER BY a.id DESC LIMIT 1)
+    (SELECT COALESCE(CAST(a.status AS TEXT), unseal(a.error, 'attempts.error:' || a.id)) FROM attempts a WHERE a.delivery = d.id ORDER BY a.id DESC LIMIT 1)
     FROM deliveries d JOIN events e ON e.seq = d.event";
 
 #[derive(Default)]
@@ -453,13 +475,16 @@ pub fn delivery(db: &Connection, id: i64) -> Result<DeliveryDetail> {
         .optional()?
         .ok_or(DELIVERY)?;
     let (body, url) = db.query_row(
-        "SELECT e.body, p.url FROM deliveries d JOIN events e ON e.seq = d.event JOIN endpoints p ON p.id = d.endpoint
+        "SELECT unseal(e.body, 'events.body:' || e.id), unseal(p.url, 'endpoints.url:' || p.id) FROM deliveries d JOIN events e ON e.seq = d.event JOIN endpoints p ON p.id = d.endpoint
          WHERE d.id = ?1",
         [id],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     let history = db
-        .prepare_cached("SELECT at, duration, status, error, response FROM attempts WHERE delivery = ?1 ORDER BY id")?
+        .prepare_cached(
+            "SELECT at, duration, status, unseal(error, 'attempts.error:' || id),
+             unseal(response, 'attempts.response:' || id) FROM attempts WHERE delivery = ?1 ORDER BY id",
+        )?
         .query_map([id], |row| {
             Ok(Attempt {
                 at: row.get(0)?,
@@ -492,7 +517,9 @@ pub fn delete_old(db: &Connection, before: i64, limit: usize) -> Result<usize> {
     Ok(db.execute(
         "DELETE FROM events WHERE seq IN (
             SELECT seq FROM events e WHERE created_at < ?1
-            AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.event = e.seq AND d.status = 'pending')
+            -- Kapalı uç noktanın bekleyenleri gönderilmeyecek, olayı saklama süresinden fazla tutmaz.
+            AND NOT EXISTS (SELECT 1 FROM deliveries d JOIN endpoints p ON p.id = d.endpoint
+                WHERE d.event = e.seq AND d.status = 'pending' AND p.enabled = 1)
             ORDER BY created_at LIMIT ?2)",
         params![before, limit as i64],
     )?)
@@ -510,6 +537,7 @@ mod tests {
 
     fn setup() -> (Connection, i64) {
         let db = Connection::open_in_memory().unwrap();
+        crate::vault::Vault::new([7; 32]).register(&db).unwrap();
         db.execute_batch(SCHEMA).unwrap();
         add(&db, "a", &[]);
         let event = NewEvent { id: "evt_1".into(), kind: "x".into(), data: "1".into(), key: None };
@@ -616,6 +644,15 @@ mod tests {
         rotate_secret(&db, "a", &[2], 100).unwrap();
         assert_eq!(due(&db, "s", "a", 99, 1).unwrap().0[0].secrets, [vec![2], vec![1]]);
         assert_eq!(due(&db, "s", "a", 100, 1).unwrap().0[0].secrets, [vec![2]]);
+    }
+
+    #[test]
+    fn kapali_uc_noktanin_bekleyeni_olayi_tutmaz() {
+        let (db, _) = setup();
+        let change = EndpointChange { enabled: Some(false), ..EndpointChange::default() };
+        change_endpoint(&db, "a", &change).unwrap();
+        assert_eq!(delete_old(&db, HOUR, 10).unwrap(), 1);
+        assert_eq!(count_pending(&db).unwrap(), 0);
     }
 
     #[test]

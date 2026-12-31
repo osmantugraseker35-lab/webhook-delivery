@@ -7,8 +7,10 @@ use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{
     DefaultBodyLimit, Extension, FromRequest, FromRequestParts, MatchedPath, Path, Query, Request, State,
 };
-use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS};
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::header::{
+    AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HOST, ORIGIN, X_CONTENT_TYPE_OPTIONS,
+};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -73,12 +75,31 @@ pub fn router(shared: Arc<Shared>) -> Router {
     Router::new()
         .route("/", get(panel))
         .route("/panel.js", get(async || asset("text/javascript; charset=utf-8", include_str!("panel/panel.js"))))
+        .route("/tema.js", get(async || asset("text/javascript; charset=utf-8", include_str!("panel/tema.js"))))
         .route("/panel.css", get(async || asset("text/css; charset=utf-8", include_str!("panel/panel.css"))))
         .route("/healthz", get(health))
         .merge(private)
         .fallback(async || Error::NotFound("Adres"))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .with_state(shared)
+}
+
+/// Başka bir alan adı 127.0.0.1'e çözülürse (DNS yeniden bağlama) ya da istek başka bir sayfadan gelirse reddedilir.
+pub fn local_only(router: Router, port: u16) -> Router {
+    router.layer(middleware::from_fn(move |request: Request, next: Next| async move {
+        if is_own(request.headers(), port) {
+            next.run(request).await
+        } else {
+            Error::Forbidden("Bu adresten istek kabul edilmiyor.".into()).into_response()
+        }
+    }))
+}
+
+fn is_own(headers: &HeaderMap, port: u16) -> bool {
+    let text = |name| headers.get(name).map(|value| value.to_str().unwrap_or_default());
+    let Some(host) = text(HOST) else { return false };
+    let known = [format!("127.0.0.1:{port}"), format!("localhost:{port}")].iter().any(|own| own == host);
+    known && text(ORIGIN).is_none_or(|origin| origin.strip_prefix("http://") == Some(host))
 }
 
 impl IntoResponse for Error {
@@ -114,7 +135,10 @@ async fn authorize(State(app): App, path: MatchedPath, mut request: Request, nex
         return Error::Forbidden("Bu işe yetkin yok.".into()).into_response();
     }
     request.extensions_mut().insert(Arc::new(user));
-    next.run(request).await
+    let mut response = next.run(request).await;
+    // Olay gövdeleri ve anahtarlar tarayıcı önbelleğinde kalmasın.
+    response.headers_mut().insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 /// Hangi yol hangi yetkiyi ister. Burada anılmayan her değişiklik en az düzenleme yetkisi ister.
@@ -348,7 +372,7 @@ async fn publish(
     let key = match headers.get("idempotency-key") {
         None => None,
         Some(value) => match value.to_str() {
-            Ok(key) if (1..=255).contains(&key.len()) => Some(key.to_string()),
+            Ok(key) if (1..=255).contains(&key.len()) => Some(format!("{}\n{key}", user.id)),
             _ => return Err(Error::Invalid("Idempotency-Key 1-255 ASCII karakter olmalı.".into())),
         },
     };
@@ -489,11 +513,12 @@ async fn change_users(
     action: &'static str,
     work: impl FnOnce(&Connection) -> Result<User> + Send + 'static,
 ) -> Result<User> {
-    let (note, has_root) = (Note::new(by, action), app.door.has_root());
+    let note = Note::new(by, action);
     let changed = app.db.write(move |db| {
+        let had_admin = users::has_admin(db)?;
         let user = work(db)?;
-        // Kurulum anahtarı da yoksa sunucuyu yönetecek kimse kalmazdı.
-        if !has_root && !users::has_admin(db)? {
+        // Aynı dosyayı kurulum anahtarı olmadan açan başka bir sunucu olabilir, anahtar varsa bile korunur.
+        if had_admin && !users::has_admin(db)? {
             return Err(Error::Conflict("En az bir yönetici kalmalı.".into()));
         }
         note.save(db, &user.name, now())?;
@@ -580,6 +605,9 @@ fn check_name(text: &str) -> Result<String> {
     let name = text.trim();
     if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
         return Err(Error::Invalid("Kullanıcı adı 1-60 karakter olmalı.".into()));
+    }
+    if users::looks_like_root(name) {
+        return Err(Error::Invalid("Bu ad kurulum anahtarına ayrılmış.".into()));
     }
     Ok(name.into())
 }

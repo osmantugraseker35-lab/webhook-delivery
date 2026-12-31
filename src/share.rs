@@ -5,8 +5,9 @@
 //! kalır. Sunucular düzenli olarak "buradayım" yazar. Yazmayı bırakanın uç noktaları
 //! ötekilere dağıtılır, yeni katılana yükü fazla olanlar kendi uç noktalarını devreder.
 
-use std::collections::{BTreeMap, HashSet};
-use std::time::Duration;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -24,6 +25,37 @@ pub struct Member {
     pub started: i64,
     /// Bu kadar süre haber vermeyen sunucu ölmüş sayılır.
     pub takeover: Duration,
+    pub others: Arc<Mutex<Others>>,
+}
+
+/// Ötekilerin yazdığı zamanın en son ne zaman değiştiği, bu sürecin monoton saatiyle. Yazılan zamanlar
+/// birbiriyle ya da duvar saatiyle karşılaştırılmaz: saat geri alınsa da ileri atlasa da sonuç değişmez.
+#[derive(Default)]
+pub struct Others {
+    looked: Option<Instant>,
+    seen: HashMap<String, (i64, Instant)>,
+}
+
+impl Others {
+    /// `takeover` boyunca yazdığı zaman değişmeyen sunucuları döndürür.
+    fn silent(&mut self, rows: Vec<(String, i64)>, takeover: Duration, now: Instant) -> Vec<String> {
+        // Bu süreç uyumuşsa ötekiler de uyumuş olabilir, saymaya baştan başlanır.
+        if self.looked.is_some_and(|looked| now - looked > takeover) {
+            self.seen.clear();
+        }
+        self.looked = Some(now);
+        let mut before = std::mem::take(&mut self.seen);
+        let mut silent = Vec::new();
+        for (id, seen_at) in rows {
+            let entry = before.remove(&id).filter(|(known, _)| *known == seen_at).unwrap_or((seen_at, now));
+            if now - entry.1 > takeover {
+                silent.push(id);
+            } else {
+                self.seen.insert(id, entry);
+            }
+        }
+        silent
+    }
 }
 
 pub struct Share {
@@ -39,17 +71,30 @@ pub struct Share {
 /// `busy` içindekilerin yolda isteği var, devredilirse yeni sahibi aynı teslimi bir daha gönderirdi.
 /// `leaving` doluysa sunucu kapanıyordur ve elindekilerin hepsini vermeye çalışır.
 pub fn share(db: &Connection, me: &Member, busy: &HashSet<String>, leaving: bool, now: i64) -> Result<Share> {
+    share_at(db, me, busy, leaving, now, Instant::now())
+}
+
+fn share_at(
+    db: &Connection,
+    me: &Member,
+    busy: &HashSet<String>,
+    leaving: bool,
+    now: i64,
+    clock: Instant,
+) -> Result<Share> {
     db.prepare_cached(
         "INSERT INTO servers (id, name, started_at, seen_at) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT (id) DO UPDATE SET seen_at = ?4",
     )?
     .execute(params![me.id, me.name, me.started, now])?;
-    let dead = db
-        .prepare_cached("DELETE FROM servers WHERE seen_at < ?1 RETURNING name")?
-        .query_map([now - me.takeover.as_millis() as i64], |row| row.get::<_, String>(0))?
+    let rows = db
+        .prepare_cached("SELECT id, seen_at FROM servers WHERE id <> ?1")?
+        .query_map([&me.id], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<Vec<_>, _>>()?;
-    for server in dead {
-        tracing::warn!(server, "sunucudan haber yok, uç noktaları devralınıyor");
+    let silent = me.others.lock().unwrap_or_else(PoisonError::into_inner).silent(rows, me.takeover, clock);
+    for id in silent {
+        let name: String = db.query_row("DELETE FROM servers WHERE id = ?1 RETURNING name", [&id], |row| row.get(0))?;
+        tracing::warn!(server = name, "sunucudan haber yok, uç noktaları devralınıyor");
     }
 
     let mut loads = loads(db)?;
@@ -193,11 +238,27 @@ mod tests {
     }
 
     fn member(id: &str) -> Member {
-        Member { id: id.into(), name: id.into(), started: 0, takeover: Duration::from_secs(10) }
+        thread_local! {
+            static MEMBERS: std::cell::RefCell<HashMap<String, Member>> = Default::default();
+        }
+        // Gördükleri saklansın diye her sunucu bir kez kurulur.
+        let new = || Member {
+            id: id.into(),
+            name: id.into(),
+            started: 0,
+            takeover: Duration::from_secs(10),
+            others: Default::default(),
+        };
+        MEMBERS.with_borrow_mut(|all| all.entry(id.into()).or_insert_with(new).clone())
     }
 
     fn tick(db: &Connection, id: &str, busy: &[&str], leaving: bool, now: i64) -> Share {
-        share(db, &member(id), &busy.iter().map(|b| b.to_string()).collect(), leaving, now).unwrap()
+        thread_local! {
+            static START: Instant = Instant::now();
+        }
+        let clock = START.with(|start| *start) + Duration::from_millis(now as u64);
+        let busy = busy.iter().map(|b| b.to_string()).collect();
+        share_at(db, &member(id), &busy, leaving, now, clock).unwrap()
     }
 
     fn counts(db: &Connection) -> Vec<(String, i64)> {
@@ -249,13 +310,16 @@ mod tests {
         tick(&db, "c", &[], false, 0);
         tick(&db, "a", &[], false, 1);
         expect(&db, &[("a", 2), ("b", 2), ("c", 2)]);
+        // Susma süresi, son yazılanın görüldüğü andan sayılır.
+        tick(&db, "b", &[], false, 2);
+        tick(&db, "c", &[], false, 2);
         tick(&db, "b", &[], false, 9_000);
         tick(&db, "c", &[], false, 9_000);
         expect(&db, &[("a", 2), ("b", 2), ("c", 2)]);
-        tick(&db, "b", &[], false, 10_002);
+        tick(&db, "b", &[], false, 10_003);
         expect(&db, &[("b", 3), ("c", 3)]);
         assert!(!owns(&db, "a", "ep00").unwrap() && !owns(&db, "a", "ep05").unwrap());
-        tick(&db, "a", &[], false, 10_003);
+        tick(&db, "a", &[], false, 10_004);
         assert_eq!(counts(&db)[0], ("a".into(), 0));
     }
 
@@ -272,5 +336,19 @@ mod tests {
         expect(&db, &[("b", 4)]);
         tick(&db, "b", &[], true, 3);
         expect(&db, &[("b", 4)]);
+    }
+
+    #[test]
+    fn saat_oynasa_da_yalnizca_susan_olu_sayilir() {
+        let (mut others, start) = (Others::default(), Instant::now());
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let takeover = Duration::from_secs(10);
+        let rows = |a, b| vec![("olu".to_string(), a), ("canli".to_string(), b)];
+        // Ölenin yazdığı zaman gelecekte, canlınınki saat geri alındığı için küçülüyor.
+        assert!(others.silent(rows(9_000_000, 500), takeover, at(0)).is_empty());
+        assert!(others.silent(rows(9_000_000, 400), takeover, at(8)).is_empty());
+        assert_eq!(others.silent(rows(9_000_000, 300), takeover, at(16)), ["olu"]);
+        // Uzun uykudan sonra kimse hemen ölü sayılmaz.
+        assert!(others.silent(rows(1, 300), takeover, at(100)).is_empty());
     }
 }

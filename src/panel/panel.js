@@ -140,7 +140,7 @@ function girisSayfasi() {
     },
   }, h("label", {}, "Erişim anahtarı", kutu, h("small", {}, "Yöneticinin sana verdiği anahtar ya da sunucunun KANCA_TOKEN değeri.")),
   h("div", {}, h("button", { class: "ana" }, "Gir")));
-  ana.replaceChildren(h("div", { class: "giris" }, h("h1", {}, "kanca"), form));
+  ana.replaceChildren(h("div", { class: "giris" }, h("h1", {}, "kanca"), form, temaDugmesi()));
   kutu.focus();
 }
 
@@ -358,10 +358,13 @@ async function teslimSayfasi(id) {
 
 // Olay gönderme
 
+// Yazılan olay yalnızca bellekte durur, tarayıcının depolaması diske düz metin yazardı.
+let taslak = { tur: "siparis.odendi", veri: JSON.stringify({ siparis: 4821, tutar: 249.9 }, null, 2) };
+
 function gonderSayfasi() {
-  const tur = h("input", { required: true, value: sessionStorage.getItem("tur") ?? "siparis.odendi", spellcheck: "false", autocapitalize: "off" });
+  const tur = h("input", { required: true, value: taslak.tur, spellcheck: "false", autocapitalize: "off" });
   const veri = h("textarea", { rows: "8", spellcheck: "false" });
-  veri.value = sessionStorage.getItem("veri") ?? JSON.stringify({ siparis: 4821, tutar: 249.9 }, null, 2);
+  veri.value = taslak.veri;
   const sonuc = h("p", { role: "status" });
   const oku = () => {
     try {
@@ -377,8 +380,7 @@ function gonderSayfasi() {
       olay.preventDefault();
       try {
         const { deliveries } = await istek("/events", "POST", oku());
-        sessionStorage.setItem("tur", tur.value);
-        sessionStorage.setItem("veri", veri.value);
+        taslak = { tur: tur.value, veri: veri.value };
         uyar();
         sonuc.replaceChildren(...(deliveries
           ? [`${deliveries} uç noktaya gönderiliyor. `, ben.role === "publisher" ? "" : h("a", { href: "#/teslimler" }, "Teslimlere bak")]
@@ -578,6 +580,7 @@ function tekrarla(benim, yenile) {
   }, YENILEME_MS);
 }
 
+document.getElementById("cik").before(temaDugmesi());
 document.getElementById("cik").addEventListener("click", () => {
   cikis();
   uyar();

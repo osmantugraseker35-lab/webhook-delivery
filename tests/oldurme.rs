@@ -42,6 +42,7 @@ fn launch(db: &Path, address: &str) -> Process {
 
 fn launch_with(db: &Path, address: &str, more: &[&str]) -> Process {
     let child = Command::new(env!("CARGO_BIN_EXE_kanca"))
+        .env("KANCA_DB_KEY", common::DB_KEY)
         .args(["--addr", address, "--token", TOKEN, "--allow-private", "--retries", "50ms,50ms,50ms,50ms,50ms,50ms"])
         .args(more)
         .arg("--db")

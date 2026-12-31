@@ -7,11 +7,14 @@ use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
+use unicode_security::confusable_detection::skeleton;
 
 use crate::db::Db;
 use crate::error::{Error, Result};
 use crate::util::{date, maybe_date};
 
+const SELECT_USER: &str = "SELECT id, unseal(name, 'users.name:' || id) AS name, role, events, enabled, digest,
+    ending, created_at, last_used_at FROM users";
 const USER: Error = Error::NotFound("Kullanıcı");
 /// Başka bir sunucuda silinen anahtar burada en çok bu kadar daha çalışır.
 const FRESH: Duration = Duration::from_secs(1);
@@ -116,6 +119,17 @@ impl User {
     }
 }
 
+/// Büyük/küçük harf, ayraç ve benzer görünen harflerle `KANCA_TOKEN` taklidi.
+pub fn looks_like_root(name: &str) -> bool {
+    let plain = |text: &str| -> String {
+        skeleton(text).flat_map(char::to_lowercase).filter(|c| c.is_alphanumeric()).collect()
+    };
+    let root = plain("kanca_token");
+    [name, &name.to_lowercase(), &name.to_uppercase()]
+        .iter()
+        .any(|form| plain(form) == root || plain(form) == plain("KANCA_TOKEN"))
+}
+
 fn digest(token: &str) -> [u8; 32] {
     Sha256::digest(token).into()
 }
@@ -125,12 +139,12 @@ fn ending(token: &str) -> String {
 }
 
 pub fn users(db: &Connection) -> Result<Vec<User>> {
-    let mut statement = db.prepare_cached("SELECT * FROM users ORDER BY name COLLATE NOCASE")?;
+    let mut statement = db.prepare_cached(&format!("{SELECT_USER} ORDER BY 2 COLLATE NOCASE"))?;
     Ok(statement.query_map([], User::from_row)?.collect::<Result<_, _>>()?)
 }
 
 pub fn user(db: &Connection, id: &str) -> Result<User> {
-    db.query_row("SELECT * FROM users WHERE id = ?1", [id], User::from_row).optional()?.ok_or(USER)
+    db.query_row(&format!("{SELECT_USER} WHERE id = ?1"), [id], User::from_row).optional()?.ok_or(USER)
 }
 
 pub struct NewUser {
@@ -145,7 +159,8 @@ pub struct NewUser {
 pub fn add(db: &Connection, new: &NewUser, now: i64) -> Result<User> {
     free_name(db, &new.name, "")?;
     db.execute(
-        "INSERT INTO users (id, name, role, events, digest, ending, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO users (id, name, role, events, digest, ending, created_at)
+         VALUES (?1, seal(?2, 'users.name:' || ?1), ?3, ?4, ?5, ?6, ?7)",
         params![new.id, new.name, new.role.name(), json(&new.events), digest(&new.token), ending(&new.token), now],
     )?;
     user(db, &new.id)
@@ -165,7 +180,7 @@ pub fn change(db: &Connection, id: &str, change: &UserChange) -> Result<User> {
     }
     db.execute(
         "UPDATE users SET
-            name = COALESCE(:name, name),
+            name = COALESCE(seal(:name, 'users.name:' || :id), name),
             role = COALESCE(:role, role),
             events = COALESCE(:events, events),
             enabled = COALESCE(:enabled, enabled)
@@ -198,7 +213,7 @@ pub fn has_admin(db: &Connection) -> Result<bool> {
 }
 
 fn free_name(db: &Connection, name: &str, except: &str) -> Result<()> {
-    let sql = "SELECT EXISTS (SELECT 1 FROM users WHERE name = ?1 AND id <> ?2)";
+    let sql = "SELECT EXISTS (SELECT 1 FROM users WHERE unseal(name, 'users.name:' || id) = ?1 AND id <> ?2)";
     if db.query_row(sql, [name, except], |row| row.get(0))? {
         return Err(Error::Conflict("Bu adda bir kullanıcı var.".into()));
     }
@@ -225,10 +240,6 @@ pub struct Door {
 impl Door {
     pub fn new(root: Option<&str>) -> Door {
         Door { root: root.map(digest), known: RwLock::new(None) }
-    }
-
-    pub fn has_root(&self) -> bool {
-        self.root.is_some()
     }
 
     /// Bu sunucuda yapılan değişiklik beklemeden geçerli olsun.
@@ -265,7 +276,7 @@ impl Door {
 }
 
 fn load(db: &Connection) -> Result<Known> {
-    let mut statement = db.prepare_cached("SELECT * FROM users WHERE enabled = 1")?;
+    let mut statement = db.prepare_cached(&format!("{SELECT_USER} WHERE enabled = 1"))?;
     let rows = statement.query_map([], |row| Ok((row.get("digest")?, User::from_row(row)?)))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
@@ -275,21 +286,22 @@ fn load(db: &Connection) -> Result<Known> {
 /// Değişikliği yapanı ve ne yaptığını, değişiklikle aynı işlemde yazar.
 pub struct Note {
     user: String,
+    user_id: String,
     action: &'static str,
 }
 
 impl Note {
     pub fn new(user: &User, action: &'static str) -> Note {
-        Note { user: user.name.clone(), action }
+        Note { user: user.name.clone(), user_id: user.id.clone(), action }
     }
 
     pub fn save(&self, db: &Connection, target: &str, now: i64) -> Result<()> {
-        db.prepare_cached("INSERT INTO log (at, user, action, target) VALUES (?1, ?2, ?3, ?4)")?.execute(params![
-            now,
-            self.user,
-            self.action,
-            target
-        ])?;
+        db.prepare_cached(
+            "INSERT INTO log (id, happened_at, user, action, target, user_id)
+             SELECT n, ?1, seal(?2, 'log.user:' || n), ?3, seal(?4, 'log.target:' || n), ?5
+             FROM (SELECT COALESCE(MAX(id), 0) + 1 AS n FROM log)",
+        )?
+        .execute(params![now, self.user, self.action, target, self.user_id])?;
         Ok(())
     }
 }
@@ -300,20 +312,30 @@ pub struct Entry {
     #[serde(serialize_with = "date")]
     pub at: i64,
     pub user: String,
+    /// `root` kurulum anahtarıdır. 0.3 ve öncesinin kayıtlarında boş.
+    pub user_id: String,
     pub action: String,
     pub target: String,
 }
 
 pub fn log(db: &Connection, before: Option<i64>, limit: usize) -> Result<Vec<Entry>> {
     let mut statement = db.prepare_cached(
-        "SELECT id, at, user, action, target FROM log WHERE id < COALESCE(?1, id + 1) ORDER BY id DESC LIMIT ?2",
+        "SELECT id, happened_at, unseal(user, 'log.user:' || id), action, unseal(target, 'log.target:' || id), user_id
+         FROM log WHERE id < COALESCE(?1, id + 1) ORDER BY id DESC LIMIT ?2",
     )?;
     let rows = statement.query_map(params![before, limit as i64], |row| {
-        Ok(Entry { id: row.get(0)?, at: row.get(1)?, user: row.get(2)?, action: row.get(3)?, target: row.get(4)? })
+        Ok(Entry {
+            id: row.get(0)?,
+            at: row.get(1)?,
+            user: row.get(2)?,
+            action: row.get(3)?,
+            target: row.get(4)?,
+            user_id: row.get(5)?,
+        })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
 pub fn delete_old_log(db: &Connection, before: i64) -> Result<usize> {
-    Ok(db.execute("DELETE FROM log WHERE at < ?1", [before])?)
+    Ok(db.execute("DELETE FROM log WHERE happened_at < ?1", [before])?)
 }

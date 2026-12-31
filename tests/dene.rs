@@ -54,7 +54,30 @@ async fn deneme_modu_ornek_teslimlerle_acilir() {
 
 #[test]
 fn anahtarsiz_baslamaz() {
-    let output = Command::new(env!("CARGO_BIN_EXE_kanca")).env_remove("KANCA_TOKEN").output().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kanca"))
+        .current_dir(folder.path())
+        .env_remove("KANCA_TOKEN")
+        .env("KANCA_DB_KEY", common::DB_KEY)
+        .output()
+        .unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("KANCA_TOKEN"));
+}
+
+#[test]
+fn disariya_tls_olmadan_acilmaz() {
+    let folder = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kanca"))
+        .current_dir(folder.path())
+        .args(["--addr", "0.0.0.0:0", "--token", common::TOKEN])
+        .env_remove("KANCA_PLAIN_HTTP")
+        .env_remove("KANCA_TLS_CERT")
+        .env_remove("KANCA_TLS_KEY")
+        .env("KANCA_DB_KEY", common::DB_KEY)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--tls-cert"));
+    assert!(!folder.path().join("kanca.db").exists());
 }

@@ -18,6 +18,7 @@ use tokio::net::TcpListener;
 use tokio::time::{Instant, sleep};
 
 pub const TOKEN: &str = "deneme-anahtari-1234";
+pub const DB_KEY: &str = "a2FuY2EtZGVuZW1lLWFuYWh0YXJpLTMyLWJheXQuLi4=";
 
 pub fn config(db: PathBuf) -> kanca::Config {
     kanca::Config {
@@ -32,6 +33,9 @@ pub fn config(db: PathBuf) -> kanca::Config {
         retention: Duration::from_secs(3600),
         secret_overlap: Duration::from_secs(3600),
         takeover: Duration::from_secs(10),
+        key: kanca::KeySource { given: Some(DB_KEY.into()), file: None },
+        tls: None,
+        local_only: false,
     }
 }
 

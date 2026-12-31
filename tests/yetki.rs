@@ -186,3 +186,48 @@ async fn son_kullanim_zamani_yazilir() {
     api.get("/v1/me").await;
     wait_until("son kullanım yazıldı", async || used().await.is_string()).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn taklit_adi_ortak_idempotency_ve_roller() {
+    let server = common::serve(|_| {}).await;
+    let api = &server.api;
+    let post = async |path: &str, body: serde_json::Value| api.send(reqwest::Method::POST, path, body).await;
+    // Latin dışı benzer harfler: Kiril К, а, Т, О, Е.
+    for name in ["KANCA_TOKEN", "kanca token", "\u{41a}\u{430}nca_\u{422}\u{41e}k\u{415}n", "ＫＡＮＣＡ＿ＴＯＫＥＮ"]
+    {
+        let (status, body) = post("/v1/users", json!({ "name": name, "role": "admin" })).await;
+        assert_eq!(status, 400, "{name}: {body}");
+    }
+    let user = async |name: &str, role: &str| {
+        let (status, body) = post("/v1/users", json!({ "name": name, "role": role })).await;
+        assert_eq!(status, 201, "{body}");
+        api.with_token(body["token"].as_str().unwrap())
+    };
+    let publisher = user("gizli-magaza", "publisher").await;
+    let other = user("oteki", "publisher").await;
+    let viewer = user("izleyen", "viewer").await;
+    assert_eq!(api.get("/v1/log").await["data"][0]["user_id"], "root");
+
+    let publish = async |who: &common::Api, kind: &str| {
+        let request = who.request(reqwest::Method::POST, "/v1/events").header("idempotency-key", "ayni");
+        request.body(json!({ "type": kind, "data": 1 }).to_string()).send().await.unwrap().status().as_u16()
+    };
+    assert_eq!(publish(&publisher, "a").await, 202);
+    assert_eq!(publish(&other, "b").await, 202);
+    assert_eq!(publish(&publisher, "b").await, 409);
+
+    let status = async |who: &common::Api, path: &str| {
+        who.request(reqwest::Method::GET, path).send().await.unwrap().status().as_u16()
+    };
+    for path in ["/v1/endpoints", "/v1/deliveries", "/v1/users", "/v1/log", "/v1/servers", "/metrics"] {
+        assert_eq!(status(&publisher, path).await, 403, "{path}");
+    }
+    for path in ["/v1/users", "/v1/log", "/v1/servers"] {
+        assert_eq!(status(&viewer, path).await, 403, "{path}");
+    }
+    let nobody = api.with_token("yanlis");
+    for path in ["/", "/healthz", "/panel.js", "/yok", "/metrics", "/v1/users", "/v1/log"] {
+        let body = nobody.request(reqwest::Method::GET, path).send().await.unwrap().text().await.unwrap();
+        assert!(!body.contains("gizli-magaza"), "{path}");
+    }
+}

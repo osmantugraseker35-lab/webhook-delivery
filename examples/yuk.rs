@@ -44,6 +44,9 @@ async fn measure(clients: usize) {
         retention: Duration::from_secs(86_400),
         secret_overlap: Duration::from_secs(86_400),
         takeover: Duration::from_secs(10),
+        key: kanca::KeySource { given: Some("a2FuY2EtZGVuZW1lLWFuYWh0YXJpLTMyLWJheXQuLi4=".into()), file: None },
+        tls: None,
+        local_only: false,
     };
     let server = kanca::start(config, listener).await.unwrap();
     let client = reqwest::Client::new();

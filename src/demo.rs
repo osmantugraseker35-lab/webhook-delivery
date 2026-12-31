@@ -8,6 +8,8 @@ use std::time::Duration;
 use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::post;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -41,6 +43,10 @@ impl Drop for Folder {
 
 pub fn token() -> String {
     new_id("dene")
+}
+
+pub fn key() -> String {
+    STANDARD.encode(rand::random::<[u8; 32]>())
 }
 
 /// Farklı huylu alıcıları açar, adreslerini döndürür.

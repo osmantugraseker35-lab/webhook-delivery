@@ -22,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: cargo build --release --locked
+      - run: cargo test --release --locked && cargo build --release --locked
       - run: |
           mkdir kanca-paket
           cp README.md LICENSE kanca-paket/
@@ -39,14 +39,40 @@ jobs:
           name: ${{ matrix.ad }}
           path: ${{ matrix.ad }}
 
+  masaustu:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: masaustu
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --release --locked && cargo build --release --locked
+      - name: surum.json
+        run: |
+          surum=${GITHUB_REF_NAME#v}
+          test "$surum" = "$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          cp "target/release/$AD" .
+          printf '{"surum":"%s","dosya":"%s","boyut":%s,"sha256":"%s"}\n' \
+            "$surum" "$AD" "$(stat -c %s "$AD")" "$(sha256sum "$AD" | cut -c1-64)" > surum.json
+        env:
+          AD: kanca-masaustu.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kanca-masaustu
+          path: |
+            masaustu/kanca-masaustu.exe
+            masaustu/surum.json
+
   yayin:
-    needs: derle
+    needs: [derle, masaustu]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
       - run: sha256sum kanca-* > SHA256SUMS
-      - run: gh release create "$GITHUB_REF_NAME" kanca-* SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "Denemek için indir, aç, \`kanca --dene\` çalıştır. Windows'ta \`dene.cmd\` dosyasına çift tıklamak yeter."
+      - run: gh release create "$GITHUB_REF_NAME" kanca-* SHA256SUMS surum.json --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "Windows'ta \`kanca-masaustu.exe\`: indirip çift tıkla, panel kendi penceresinde açılır. Komut satırından denemek için indir, aç, \`kanca --dene\` çalıştır. Windows'ta \`dene.cmd\` dosyasına çift tıklamak yeter."
         env:
           GH_TOKEN: ${{ github.token }}

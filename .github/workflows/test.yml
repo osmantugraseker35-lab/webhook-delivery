@@ -22,6 +22,9 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - if: runner.os == 'Windows'
+        working-directory: masaustu
+        run: cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked
 
   docker:
     runs-on: ubuntu-latest
@@ -30,7 +33,7 @@ jobs:
       - run: docker build -t kanca .
       - name: Görüntü açılıyor ve https ile gönderebiliyor
         run: |
-          docker run -d --name kanca -p 8080:8080 -e KANCA_TOKEN=ci-deneme-anahtari kanca
+          docker run -d --name kanca -p 8080:8080 -e KANCA_PLAIN_HTTP=true -e KANCA_TOKEN=ci-deneme-anahtari kanca
           curl -sf --retry 20 --retry-delay 1 --retry-all-errors localhost:8080/healthz
           api() { curl -sf -H "Authorization: Bearer ci-deneme-anahtari" "$@"; }
           id=$(api localhost:8080/v1/endpoints -d '{"url":"https://example.com/"}' | jq -r .id)

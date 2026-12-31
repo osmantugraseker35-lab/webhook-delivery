@@ -82,9 +82,16 @@ CREATE TABLE IF NOT EXISTS users (
 
 CREATE TABLE IF NOT EXISTS log (
     id INTEGER PRIMARY KEY,
-    at INTEGER NOT NULL,
+    -- 0.3 ve öncesi "at" bekler, şifreli veritabanını açmaya kalkınca ilk adımda durur.
+    happened_at INTEGER NOT NULL,
     user TEXT NOT NULL,
     action TEXT NOT NULL,
-    target TEXT NOT NULL
+    target TEXT NOT NULL,
+    user_id TEXT NOT NULL DEFAULT ''
 ) STRICT;
-CREATE INDEX IF NOT EXISTS log_at ON log (at);
+CREATE INDEX IF NOT EXISTS log_time ON log (happened_at);
+
+-- Anahtarın doğru olduğunu anlamak için onunla şifrelenmiş tek satır.
+CREATE TABLE IF NOT EXISTS vault (
+    "check" TEXT NOT NULL
+) STRICT;
