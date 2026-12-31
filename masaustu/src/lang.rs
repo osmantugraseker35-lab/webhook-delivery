@@ -49,3 +49,50 @@ pub fn choose(data: &Path, code: &str) {
         let _ = std::fs::write(data.join(FILE), code);
     }
 }
+
+/// Sunucunun bilinen hataları: iletideki ayırt edici parça ve İngilizcesi. Ardından gelen ayrıntı korunur.
+const SERVER_ERRORS: [(&str, &str); 8] = [
+    ("anahtar yanlış ya da veri bozulmuş", "The records cannot be opened with this key: wrong key or damaged data."),
+    ("anahtarı bulunamadı", "The database is encrypted but its key was not found. If the key is lost, the records cannot be opened."),
+    ("bir kanca anahtarı değil", "The key file is not a valid key."),
+    ("eski sürüm bir kanca kullanıyor", "An older version is using the database. Close it first."),
+    ("veritabanı: ", "Database error: "),
+    ("dosya: ", "File error: "),
+    ("http sunucusu durdu", "The HTTP server stopped."),
+    ("dağıtıcı durdu", "The delivery worker stopped."),
+];
+
+/// "Sunucu durdu" ekranındaki ayrıntı. Tanınmayan ileti olduğu gibi kalır.
+pub fn detail(error: &str) -> String {
+    if TURKISH.load(Ordering::Relaxed) {
+        return error.into();
+    }
+    for (turkish, english) in SERVER_ERRORS {
+        if let Some((_, rest)) = error.split_once(turkish) {
+            // Yalnızca öneklerin ardındaki ayrıntı (SQLite ve işletim sistemi iletisi) gösterilir.
+            return if english.ends_with(' ') { format!("{english}{rest}") } else { english.into() };
+        }
+    }
+    error.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bilinen_hata_ingilizce_gosterilir() {
+        let sources = concat!(
+            include_str!("../../src/db.rs"),
+            include_str!("../../src/vault.rs"),
+            include_str!("../../src/lib.rs"),
+            include_str!("../../src/error.rs")
+        );
+        for (turkish, english) in SERVER_ERRORS {
+            assert!(sources.contains(turkish), "sunucuda artık yok: {turkish}");
+            assert!(!english.contains(['ç', 'ğ', 'ı', 'ö', 'ş', 'ü']), "{english}");
+        }
+        assert_eq!(detail("veritabanı: file is not a database"), "Database error: file is not a database");
+        assert_eq!(detail("something else"), "something else");
+    }
+}

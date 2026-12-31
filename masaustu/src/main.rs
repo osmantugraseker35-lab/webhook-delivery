@@ -229,7 +229,7 @@ fn run(exe: Option<PathBuf>, show: usize) -> Result<(), Box<dyn std::error::Erro
                     // Kapanırken yeniden açıldıysa sunucu baştan başlar.
                     Ok(()) => (stop, running) = (Some(start(&data, &token, proxy.clone())), true),
                     Err(error) => {
-                        let _ = webview.load_html(&page(lang::t(lang::STOPPED), Some(&error)));
+                        let _ = webview.load_html(&page(lang::t(lang::STOPPED), Some(&lang::detail(&error))));
                     }
                 }
             }

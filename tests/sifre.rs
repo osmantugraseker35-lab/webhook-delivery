@@ -132,6 +132,27 @@ async fn eski_veritabani_kayipsiz_sifrelenir() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn okuyucu_acikken_temiz_sayilmaz() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("kanca.db");
+    old_database(&path, 200);
+    let reader = Connection::open(&path).unwrap();
+    reader.execute_batch("BEGIN; SELECT COUNT(*) FROM events;").unwrap();
+    let version = || -> i64 { reader.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap() };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = kanca::start(config(path.clone()), listener).await.unwrap();
+    server.run(async {}).await.unwrap();
+    reader.execute_batch("COMMIT").unwrap();
+    assert_eq!(version(), 1, "WAL boşaltılamadan temiz sayıldı");
+    drop(reader);
+
+    everything_is_there(&path, 200).await;
+    let after: i64 = Connection::open(&path).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(after, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn yukseltme_yarida_oldurulse_de_kayit_kaybolmaz() {
     const EVENTS: usize = 20_000;
     let folder = tempfile::tempdir().unwrap();

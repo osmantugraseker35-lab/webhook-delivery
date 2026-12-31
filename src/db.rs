@@ -227,7 +227,13 @@ fn upgrade(connection: &mut Connection, schema: &str) -> Result<()> {
     keep_ids(connection, schema)?;
     // VACUUM'un ara dosyası diske yazılmasın.
     connection.pragma_update(None, "temp_store", "MEMORY")?;
-    connection.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
+    connection.execute_batch("VACUUM")?;
+    // Başka bir okuyucu açıksa WAL boşaltılamaz ve düz metin orada kalır; sonraki açılışta yinelenir.
+    let busy: i64 = connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+    if busy != 0 {
+        tracing::warn!("veritabanı başkasınca okunuyor, eski düz metin bir sonraki açılışta silinecek");
+        return Ok(());
+    }
     connection.pragma_update(None, "user_version", CLEAN)?;
     Ok(())
 }
