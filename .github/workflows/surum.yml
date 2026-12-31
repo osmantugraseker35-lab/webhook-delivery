@@ -73,6 +73,7 @@ jobs:
         with:
           merge-multiple: true
       - run: sha256sum kanca-* > SHA256SUMS
-      - run: gh release create "$GITHUB_REF_NAME" kanca-* SHA256SUMS surum.json --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "Windows'ta \`kanca-masaustu.exe\`: indirip çift tıkla, panel kendi penceresinde açılır. Komut satırından denemek için indir, aç, \`kanca --dene\` çalıştır. Windows'ta \`dene.cmd\` dosyasına çift tıklamak yeter."
+      - run: |
+          gh release create "$GITHUB_REF_NAME" kanca-* SHA256SUMS surum.json --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "Windows'ta \`kanca-masaustu.exe\`: indirip çift tıkla, panel kendi penceresinde açılır. Komut satırından denemek için indir, aç, \`kanca --dene\` çalıştır. Windows'ta \`dene.cmd\` dosyasına çift tıklamak yeter."
         env:
           GH_TOKEN: ${{ github.token }}
