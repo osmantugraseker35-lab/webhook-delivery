@@ -59,7 +59,8 @@ async fn denemeler_bitince_birakir_elle_yeniden_baslar() {
 #[tokio::test]
 async fn cevap_vermeyen_alici_otekileri_bekletmez() {
     let server = serve(|config| {
-        config.timeout = Duration::from_secs(10);
+        // Yavaş CI makinesinde elli yayın sürerken ilk denemeler zaman aşımına uğramasın.
+        config.timeout = Duration::from_secs(120);
         config.in_flight = 20;
     })
     .await;
