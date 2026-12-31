@@ -3,14 +3,12 @@ name: sürüm
 on:
   push:
     tags: ["v*"]
-    branches: [main]
 
 permissions:
   contents: write
 
 jobs:
   derle:
-    if: startsWith(github.ref, 'refs/tags/') || github.event.head_commit.message == 'Publish English desktop update v0.4.1'
     strategy:
       matrix:
         include:
@@ -42,7 +40,6 @@ jobs:
           path: ${{ matrix.ad }}
 
   masaustu:
-    if: startsWith(github.ref, 'refs/tags/') || github.event.head_commit.message == 'Publish English desktop update v0.4.1'
     runs-on: windows-latest
     defaults:
       run:
@@ -55,7 +52,6 @@ jobs:
       - name: surum.json
         run: |
           surum=${GITHUB_REF_NAME#v}
-          if [ "$GITHUB_REF_TYPE" = branch ]; then surum=0.4.1; fi
           test "$surum" = "$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
           cp "target/release/kanca-masaustu.exe" "$AD"
           printf '{"surum":"%s","dosya":"%s","boyut":%s,"sha256":"%s"}\n' \
@@ -70,7 +66,6 @@ jobs:
             masaustu/surum.json
 
   yayin:
-    if: startsWith(github.ref, 'refs/tags/') || github.event.head_commit.message == 'Publish English desktop update v0.4.1'
     needs: [derle, masaustu]
     runs-on: ubuntu-latest
     steps:
@@ -79,8 +74,6 @@ jobs:
           merge-multiple: true
       - run: sha256sum kanca-* webhook-delivery.exe > SHA256SUMS
       - run: |
-          tag="$GITHUB_REF_NAME"
-          if [ "$GITHUB_REF_TYPE" = branch ]; then tag=v0.4.1; fi
-          gh release create "$tag" --target "$GITHUB_SHA" kanca-* webhook-delivery.exe SHA256SUMS surum.json --repo "$GITHUB_REPOSITORY" --title "$tag" --notes "On Windows, open webhook-delivery.exe. For the CLI, extract the archive and run kanca --dene."
+          gh release create "$GITHUB_REF_NAME" kanca-* webhook-delivery.exe SHA256SUMS surum.json --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "On Windows, open webhook-delivery.exe. For the CLI, extract the archive and run kanca --dene."
         env:
           GH_TOKEN: ${{ github.token }}
