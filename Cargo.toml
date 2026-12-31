@@ -1,0 +1,31 @@
+[package]
+name = "kanca"
+version = "0.1.0"
+edition = "2024"
+description = "Webhook teslim sunucusu: kalıcı kuyruk, imza, yeniden deneme"
+rust-version = "1.89"
+license = "MIT"
+repository = "https://github.com/osmantugraseker35-lab/kanca"
+
+[dependencies]
+axum = { version = "0.8.9", features = ["macros"] }
+base64 = "0.23.1"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+hmac = "0.13.0"
+rand = "0.10.5"
+reqwest = { version = "0.13.6", default-features = false, features = ["rustls"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.158", features = ["raw_value"] }
+sha2 = "0.11.3"
+tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
+tracing = "0.1.45"
+tracing-subscriber = "0.3.24"
+
+[dev-dependencies]
+reqwest = { version = "0.13.6", default-features = false, features = ["rustls", "json", "query"] }
+tempfile = "3.27.0"
+
+# Yazan iş parçacığı çökerse sunucu yarım çalışmasın, süreç kapansın ve yeniden başlatılsın.
+[profile.release]
+panic = "abort"

@@ -1,0 +1,125 @@
+# kanca
+
+[![test](https://github.com/osmantugraseker35-lab/kanca/actions/workflows/test.yml/badge.svg)](https://github.com/osmantugraseker35-lab/kanca/actions/workflows/test.yml)
+
+Webhook teslim sunucusu. Uygulaman olayı bir kez kanca'ya yazar; hangi adreslere gideceği, imzalanması, alıcı kapalıysa yeniden denenmesi ve ne olup bittiğinin kaydı kanca'nın işidir.
+
+Tek dosya çalışır, ayrı bir veritabanı ya da kuyruk istemez. Rust ile yazıldı, verileri SQLite'ta tutar.
+
+![Teslimler sayfası](docs/panel.jpg)
+
+*[English summary below.](#english)*
+
+## Çalıştırma
+
+```sh
+cargo install --git https://github.com/osmantugraseker35-lab/kanca
+KANCA_TOKEN=en-az-16-karakterlik-anahtar kanca
+```
+
+Docker ile:
+
+```sh
+docker build -t kanca .
+docker run -p 8080:8080 -v kanca:/data -e KANCA_TOKEN=en-az-16-karakterlik-anahtar kanca
+```
+
+Panel `http://localhost:8080` adresinde açılır. Bütün ayarlar için `kanca --help`.
+
+## Kullanım
+
+Alıcıyı ekle. Cevaptaki `secret`, alıcının imzayı doğrulayacağı anahtardır.
+
+```sh
+curl localhost:8080/v1/endpoints -H "Authorization: Bearer $KANCA_TOKEN" \
+  -d '{"url": "https://ornek.com/webhook", "events": ["siparis.*"]}'
+```
+
+Olay yayınla:
+
+```sh
+curl localhost:8080/v1/events -H "Authorization: Bearer $KANCA_TOKEN" \
+  -H "Idempotency-Key: siparis-4821-odendi" \
+  -d '{"type": "siparis.odendi", "data": {"siparis": 4821, "tutar": 249.90}}'
+```
+
+`202` cevabı olayın diske işlendiği anlamına gelir. İstek cevapsız kalırsa aynı `Idempotency-Key` ile tekrarla, olay ikinci kez oluşmaz.
+
+| Yol | İş |
+| --- | --- |
+| `GET, POST /v1/endpoints` | Listele, ekle |
+| `GET, PATCH, DELETE /v1/endpoints/{id}` | Göster, değiştir, sil |
+| `GET /v1/endpoints/{id}/secret` | İmza anahtarını göster |
+| `POST /v1/endpoints/{id}/secret/rotate` | Anahtarı değiştir, eskisi 24 saat daha geçerli |
+| `POST /v1/endpoints/{id}/test` | Deneme olayı gönder |
+| `POST /v1/endpoints/{id}/retry` | Başarısız teslimlerin hepsini yeniden sıraya koy |
+| `POST /v1/events` | Olay yayınla |
+| `GET /v1/deliveries` | Teslimler. Süzgeçler: `endpoint`, `status`, `event`, `before`, `limit` |
+| `GET /v1/deliveries/{id}` | Gövde ve deneme geçmişi |
+| `POST /v1/deliveries/{id}/retry` | Yeniden gönder |
+| `GET /metrics` | Prometheus ölçümleri |
+
+## Alıcı tarafı
+
+İstekler [Standard Webhooks](https://www.standardwebhooks.com/) biçiminde imzalanır, o belirtimin hazır kütüphaneleri kullanılabilir. Elle doğrulamak da birkaç satır:
+
+```python
+import base64, hashlib, hmac, time
+
+def dogrula(secret: str, headers, body: bytes) -> bool:
+    kimlik, zaman = headers["webhook-id"], headers["webhook-timestamp"]
+    if abs(time.time() - int(zaman)) > 300:
+        return False
+    anahtar = base64.b64decode(secret.removeprefix("whsec_"))
+    ozet = hmac.digest(anahtar, f"{kimlik}.{zaman}.".encode() + body, hashlib.sha256)
+    beklenen = "v1," + base64.b64encode(ozet).decode()
+    return any(hmac.compare_digest(beklenen, imza) for imza in headers["webhook-signature"].split())
+```
+
+2xx dışındaki her cevap başarısız sayılır. Aynı olay nadiren iki kez gelebilir, `webhook-id` değerini saklayıp tekrarları atla.
+
+## Davranış
+
+- **En az bir kez teslim.** Kabul edilen olay, sunucu o anda öldürülse bile gönderilir. İstek gidip sonucu yazılamadan süreç ölürse aynı istek bir daha gider.
+- **Yeniden deneme.** Varsayılan aralıklar 5 sn, 5 dk, 30 dk, 2 sa, 5 sa, 10 sa, 14 sa; her birine %20'ye kadar sapma eklenir. Alıcının `Retry-After` isteği daha uzunsa ona uyulur.
+- **Yavaş alıcı ötekileri bekletmez.** Her uç noktanın kendi sırası ve eşzamanlı istek sınırı var. Toplam sınır dolunca en uzun süredir bekleyen sıra öne geçer.
+- **Ölü adresler kapanır.** Alıcı `410 Gone` döndürürse ya da 5 gün boyunca hiçbir teslim başarılı olmazsa uç nokta kapatılır, sebebi panelde yazar.
+- **İç ağa istek gitmez.** Yalnızca `https` ve genel IP adresleri kabul edilir. Denetim ad çözümlemesinden sonra yapılır, sonradan iç adrese yönlendirilen bir alan adı da işe yaramaz. Yönlendirmeler izlenmez.
+- **Sıra garantisi yok.** Yeniden denenen bir olay, ondan sonra yayınlananın arkasına düşebilir.
+
+## Nasıl çalışıyor
+
+Yazmaların hepsi tek iş parçacığından geçer. O sırada bekleyen işler tek bir SQLite işleminde toplanır, her biri kendi savepoint'inde çalışır, hepsi için diske bir kez `fsync` yapılır ve cevaplar ancak ondan sonra döner. Eşzamanlı istek arttıkça bir `fsync`'e düşen olay da artar:
+
+| Eşzamanlı istemci | Kabul edilen olay/sn | p50 | p99 | Teslim/sn |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 351 | 2,3 ms | 5,9 ms | 350 |
+| 8 | 2.561 | 2,5 ms | 8,6 ms | 2.551 |
+| 64 | 7.661 | 8,4 ms | 19,5 ms | 7.273 |
+| 256 | 11.999 | 21,4 ms | 36,9 ms | 6.837 |
+
+i5-11400F, Windows 11. İstemci, sunucu ve alıcı aynı makinede, uç nokta başına sınır 64. Kendi makinende ölçmek için `cargo run --release --example yuk`.
+
+Dağıtıcı bellekte yalnızca her uç noktanın bir sonraki teslim zamanını ve yoldaki istekleri tutar. Sıranın kendisi veritabanındadır, bu yüzden yeniden başlatmanın özel bir kurtarma adımı yok.
+
+## Testler
+
+```sh
+cargo test
+```
+
+[tests/oldurme.rs](tests/oldurme.rs) sunucuyu ayrı bir süreç olarak açar, sekiz istemci olay yayınlarken 12 kez zorla öldürüp yeniden başlatır ve kabul edilmiş her olayın alıcıya ulaştığını denetler. Bu test iki gerçek hata buldu: istemci bağlantıyı koparınca yazılmış olayın dağıtıcıya haber verilmemesi ve sıra doluyken okunan bir teslimin atlanması. İkisinin de ayrı testi var.
+
+## Sınırlar
+
+Tek süreçtir, aynı veritabanını iki sunucu açamaz (ikincisi başlamayı reddeder). Olay gövdesi en çok 256 KB. TLS'i kendisi sonlandırmaz, dışarı açacaksan önüne bir ters vekil koy. Tek erişim anahtarı vardır, kullanıcı ve yetki ayrımı yok.
+
+## English
+
+A self-contained webhook delivery server: persist an event once, and kanca signs it ([Standard Webhooks](https://www.standardwebhooks.com/)), fans it out to matching endpoints, retries with backoff, disables dead endpoints and keeps a full attempt history. One Rust binary with embedded SQLite and a small web panel, no external queue.
+
+An event is acknowledged only after it is fsynced. Concurrent writes share one fsync (group commit), which takes throughput from about 350 events/s with a single client to about 12,000 events/s with 256 clients on a desktop i5. A test repeatedly kills the server process under load and checks that every acknowledged event still reaches the receiver.
+
+## Lisans
+
+[MIT](LICENSE)

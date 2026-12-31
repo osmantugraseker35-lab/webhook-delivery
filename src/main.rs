@@ -1,0 +1,104 @@
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use clap::Parser;
+use kanca::util::parse_duration;
+use tokio::net::TcpListener;
+
+/// Webhook teslim sunucusu.
+#[derive(Parser)]
+#[command(version)]
+struct Options {
+    /// Dinlenecek adres
+    #[arg(long, env = "KANCA_ADDR", default_value = "127.0.0.1:8080")]
+    addr: SocketAddr,
+    /// Veritabanı dosyası, yoksa oluşturulur
+    #[arg(long, env = "KANCA_DB", default_value = "kanca.db")]
+    db: PathBuf,
+    /// API erişim anahtarı, en az 16 karakter
+    #[arg(long, env = "KANCA_TOKEN", hide_env_values = true)]
+    token: String,
+    /// Başarısız denemelerden sonra sırayla beklenecek süreler
+    #[arg(long, env = "KANCA_RETRIES", value_delimiter = ',', value_parser = parse_duration,
+          default_value = "5s,5m,30m,2h,5h,10h,14h")]
+    retries: Vec<Duration>,
+    /// Alıcının cevap vermesi için tanınan süre
+    #[arg(long, env = "KANCA_TIMEOUT", value_parser = parse_duration, default_value = "15s")]
+    timeout: Duration,
+    /// Bir uç noktaya aynı anda en çok bu kadar istek
+    #[arg(long, env = "KANCA_PER_ENDPOINT", default_value_t = 10, value_parser = clap::value_parser!(u16).range(1..))]
+    per_endpoint: u16,
+    /// Toplamda aynı anda en çok bu kadar istek
+    #[arg(long, env = "KANCA_IN_FLIGHT", default_value_t = 500, value_parser = clap::value_parser!(u16).range(1..))]
+    in_flight: u16,
+    /// http ve iç ağ adreslerine izin ver. Yalnızca geliştirme için
+    #[arg(long, env = "KANCA_ALLOW_PRIVATE")]
+    allow_private: bool,
+    /// Uç nokta bu süre boyunca hep hata verirse kapatılır
+    #[arg(long, env = "KANCA_DISABLE_AFTER", value_parser = parse_duration, default_value = "5d")]
+    disable_after: Duration,
+    /// Biten olaylar bu süre saklanır
+    #[arg(long, env = "KANCA_RETENTION", value_parser = parse_duration, default_value = "30d")]
+    retention: Duration,
+    /// İmza anahtarı değişince eskisi bu süre daha geçerli kalır
+    #[arg(long, env = "KANCA_SECRET_OVERLAP", value_parser = parse_duration, default_value = "24h")]
+    secret_overlap: Duration,
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let options = Options::parse();
+    tracing_subscriber::fmt().with_target(false).with_writer(std::io::stderr).init();
+    match run(options).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!(%error, "kanca durdu");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(options: Options) -> kanca::Result<()> {
+    if options.token.len() < 16 {
+        return Err(kanca::Error::Invalid("Erişim anahtarı en az 16 karakter olmalı.".into()));
+    }
+    if options.allow_private {
+        tracing::warn!("iç ağ adreslerine gönderim açık, bunu canlı ortamda kullanma");
+    }
+    let listener = TcpListener::bind(options.addr).await?;
+    let address = listener.local_addr()?;
+    let config = kanca::Config {
+        db: options.db,
+        token: options.token,
+        retries: options.retries,
+        timeout: options.timeout,
+        per_endpoint: options.per_endpoint.into(),
+        in_flight: options.in_flight.into(),
+        allow_private: options.allow_private,
+        disable_after: options.disable_after,
+        retention: options.retention,
+        secret_overlap: options.secret_overlap,
+    };
+    let server = kanca::start(config, listener).await?;
+    tracing::info!("http://{address} dinleniyor");
+    wait_for_signal().await?;
+    tracing::info!("kapanıyor, yoldaki istekler bekleniyor");
+    server.stop().await
+}
+
+async fn wait_for_signal() -> kanca::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminate = signal(SignalKind::terminate())?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result?,
+            _ = terminate.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await?;
+    Ok(())
+}

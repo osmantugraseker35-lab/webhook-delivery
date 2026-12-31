@@ -1,0 +1,47 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t kanca .
+      - name: Görüntü açılıyor ve https ile gönderebiliyor
+        run: |
+          docker run -d --name kanca -p 8080:8080 -e KANCA_TOKEN=ci-deneme-anahtari kanca
+          curl -sf --retry 20 --retry-delay 1 --retry-all-errors localhost:8080/healthz
+          api() { curl -sf -H "Authorization: Bearer ci-deneme-anahtari" "$@"; }
+          id=$(api localhost:8080/v1/endpoints -d '{"url":"https://example.com/"}' | jq -r .id)
+          api -X POST "localhost:8080/v1/endpoints/$id/test"
+          for _ in $(seq 20); do
+            result=$(api localhost:8080/v1/deliveries | jq -r '.data[0].last_result')
+            [ "$result" != null ] && break
+            sleep 1
+          done
+          echo "sonuç: $result"
+          # example.com POST kabul etmez, ama bir durum kodu dönmesi TLS'in çalıştığını gösterir.
+          [[ "$result" =~ ^[0-9]{3}$ ]]
+          docker stop -t 25 kanca
+          [ "$(docker inspect -f '{{.State.ExitCode}}' kanca)" = 0 ]
