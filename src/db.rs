@@ -9,7 +9,7 @@
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -39,7 +39,7 @@ pub struct Db {
 
 struct Readers {
     idle: Mutex<Vec<Connection>>,
-    permits: Semaphore,
+    permits: Arc<Semaphore>,
     /// Dosyayı kullanan her sunucu bunu ortak kilitler. 0.2 ve öncesi tek başına kilitler, ikisi birlikte çalışmaz.
     _lock: File,
 }
@@ -54,7 +54,11 @@ impl Db {
         thread::Builder::new().name("yazar".into()).spawn(move || write_loop(connection, jobs))?;
         Ok(Db {
             writer,
-            readers: Arc::new(Readers { idle: Mutex::new(idle), permits: Semaphore::new(READERS), _lock: lock }),
+            readers: Arc::new(Readers {
+                idle: Mutex::new(idle),
+                permits: Arc::new(Semaphore::new(READERS)),
+                _lock: lock,
+            }),
         })
     }
 
@@ -116,15 +120,35 @@ impl Db {
         F: FnOnce(&Connection) -> Result<T> + Send + 'static,
     {
         let readers = self.readers.clone();
-        let _permit = self.readers.permits.acquire().await.map_err(|_| closed())?;
+        let permit = self.readers.permits.clone().acquire_owned().await.map_err(|_| closed())?;
+        // Çağıran vazgeçse de iş parçacığı çalışmayı sürdürür: izin, bağlantı geri konana kadar onda kalmalı.
         tokio::task::spawn_blocking(move || {
-            let connection = readers.idle.lock().unwrap().pop().expect("izin sayısı kadar bağlantı var");
-            let result = work(&connection);
-            readers.idle.lock().unwrap().push(connection);
-            result
+            let _permit = permit;
+            let connection = readers.idle().pop().expect("izin sayısı kadar bağlantı var");
+            let borrowed = Borrowed { readers: &readers, connection: Some(connection) };
+            work(borrowed.connection.as_ref().expect("bırakılana kadar dolu"))
         })
         .await
         .map_err(|error| Error::Internal(error.to_string()))?
+    }
+}
+
+impl Readers {
+    fn idle(&self) -> std::sync::MutexGuard<'_, Vec<Connection>> {
+        // Liste her an tutarlı, bir iş parçacığının çökmesi onu kullanılmaz yapmasın.
+        self.idle.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// İş çökse de bağlantı havuza döner.
+struct Borrowed<'a> {
+    readers: &'a Readers,
+    connection: Option<Connection>,
+}
+
+impl Drop for Borrowed<'_> {
+    fn drop(&mut self) {
+        self.readers.idle().extend(self.connection.take());
     }
 }
 
@@ -139,8 +163,44 @@ fn prepare(path: &Path, schema: &str) -> Result<Connection> {
     connection.pragma_update(None, "synchronous", "FULL")?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
     connection.execute_batch(schema)?;
+    keep_ids(&mut connection, schema)?;
     connection.set_prepared_statement_cache_capacity(64);
     Ok(connection)
+}
+
+/// 0.3.0 ve öncesinde silinen teslimin kimliği yenisine verilebiliyordu; yolda kalan istek de sonucunu
+/// ona yazıyordu. Tablo bir kez `AUTOINCREMENT` ile yeniden kurulur.
+fn keep_ids(connection: &mut Connection, schema: &str) -> Result<()> {
+    const OLD: &str = "SELECT EXISTS (SELECT 1 FROM sqlite_master
+        WHERE name = 'deliveries' AND sql NOT LIKE '%AUTOINCREMENT%')";
+    let old = |connection: &Connection| connection.query_row(OLD, [], |row| row.get::<_, bool>(0));
+    if !old(connection)? {
+        return Ok(());
+    }
+    // Açık kalsaydı eski tabloyu silmek deneme kayıtlarını da silerdi.
+    connection.pragma_update(None, "foreign_keys", "OFF")?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Beklerken başka bir süreç yapmış olabilir.
+    if old(&transaction)? {
+        let sql: String =
+            transaction.query_row("SELECT sql FROM sqlite_master WHERE name = 'deliveries'", [], |row| row.get(0))?;
+        let create = sql.replacen("deliveries", "deliveries_new", 1).replacen(
+            "id INTEGER PRIMARY KEY",
+            "id INTEGER PRIMARY KEY AUTOINCREMENT",
+            1,
+        );
+        transaction.execute_batch(&create)?;
+        transaction.execute_batch(
+            "INSERT INTO deliveries_new SELECT * FROM deliveries;
+             DROP TABLE deliveries;
+             ALTER TABLE deliveries_new RENAME TO deliveries;",
+        )?;
+        // İndeksler eski tabloyla gitti.
+        transaction.execute_batch(schema)?;
+    }
+    transaction.commit()?;
+    connection.pragma_update(None, "foreign_keys", "ON")?;
+    Ok(())
 }
 
 fn reader(path: &Path) -> Result<Connection> {
@@ -219,4 +279,65 @@ fn write_batch(
         replies.push(job(&mut transaction));
     }
     Ok(transaction.commit()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open(path: &Path) -> Db {
+        Db::open(path, crate::store::SCHEMA, crate::share::CLEAR).unwrap()
+    }
+
+    async fn count(db: &Db) -> Result<i64> {
+        db.read(|db| Ok(db.query_row("SELECT COUNT(*) FROM deliveries", [], |row| row.get(0))?)).await
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn yarida_birakilan_ya_da_coken_okuma_havuzu_bozmaz() {
+        let folder = tempfile::tempdir().unwrap();
+        let db = open(&folder.path().join("kanca.db"));
+        for _ in 0..3 * READERS {
+            let slow = db.read(|_| {
+                thread::sleep(Duration::from_millis(30));
+                Ok(())
+            });
+            assert!(tokio::time::timeout(Duration::from_millis(1), slow).await.is_err());
+        }
+        assert_eq!(count(&db).await.unwrap(), 0);
+        for _ in 0..READERS + 1 {
+            assert!(db.read(|_| -> Result<()> { panic!("deneme") }).await.is_err());
+        }
+        assert_eq!(count(&db).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn eski_tablo_kayipsiz_tasinir_ve_kimlik_yeniden_verilmez() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("kanca.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(&crate::store::SCHEMA.replace(" AUTOINCREMENT", "")).unwrap();
+        old.execute_batch(
+            "INSERT INTO endpoints (id, url, description, events, secret, created_at) VALUES ('a', 'u', '', '[]', x'01', 0);
+             INSERT INTO events (seq, id, type, body, digest, created_at) VALUES (1, 'e', 'x', '1', x'00', 0);
+             INSERT INTO deliveries (id, event, endpoint, next_at, created_at) VALUES (7, 1, 'a', 0, 0);
+             INSERT INTO attempts (delivery, at, duration) VALUES (7, 0, 1);",
+        )
+        .unwrap();
+        drop(old);
+        let db = open(&path);
+        let next = db.write(|db| {
+            let kept: i64 = db.query_row("SELECT COUNT(*) FROM attempts WHERE delivery = 7", [], |row| row.get(0))?;
+            assert_eq!(kept, 1);
+            db.execute("DELETE FROM deliveries", [])?;
+            db.execute("INSERT INTO deliveries (event, endpoint, next_at, created_at) VALUES (1, 'a', 0, 0)", [])?;
+            Ok(db.last_insert_rowid())
+        });
+        assert_eq!(next.await.unwrap(), 8);
+        let indexes = db.read(|db| {
+            let sql = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name LIKE 'deliveries_%'";
+            Ok(db.query_row(sql, [], |row| row.get::<_, i64>(0))?)
+        });
+        assert_eq!(indexes.await.unwrap(), 4);
+    }
 }

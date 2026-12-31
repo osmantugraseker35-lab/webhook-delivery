@@ -33,6 +33,7 @@ use crate::util::{iso8601, new_id, new_token, now};
 
 const BODY_LIMIT: usize = 256 * 1024;
 const PAGE: usize = 50;
+const HEALTH_WAIT: Duration = Duration::from_secs(5);
 
 pub struct Shared {
     pub db: Db,
@@ -41,6 +42,7 @@ pub struct Shared {
     pub server: String,
     pub allow_private: bool,
     pub secret_overlap: Duration,
+    pub takeover: Duration,
     pub metrics: Arc<Metrics>,
     pub signals: UnboundedSender<Signal>,
 }
@@ -72,7 +74,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/", get(panel))
         .route("/panel.js", get(async || asset("text/javascript; charset=utf-8", include_str!("panel/panel.js"))))
         .route("/panel.css", get(async || asset("text/css; charset=utf-8", include_str!("panel/panel.css"))))
-        .route("/healthz", get(async || "ok"))
+        .route("/healthz", get(health))
         .merge(private)
         .fallback(async || Error::NotFound("Adres"))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
@@ -524,6 +526,17 @@ async fn list_log(State(app): App, Params(query): Params<PageQuery>) -> Result<J
 async fn metrics(State(app): App) -> Result<Response> {
     let pending = app.db.read(store::count_pending).await?;
     Ok(([(CONTENT_TYPE, "text/plain; version=0.0.4")], app.metrics.render(pending)).into_response())
+}
+
+/// Okuma havuzu yanıt veriyor ve dağıtıcı son `takeover` süresi içinde ses vermiş mi.
+async fn health(State(app): App) -> Response {
+    let server = app.server.clone();
+    let seen = app.db.read(move |db| share::seen(db, &server));
+    let alive = match tokio::time::timeout(HEALTH_WAIT, seen).await {
+        Ok(Ok(seen)) => seen.is_some_and(|seen| now() - seen < app.takeover.as_millis() as i64),
+        _ => false,
+    };
+    if alive { "ok".into_response() } else { (StatusCode::SERVICE_UNAVAILABLE, "bozuk").into_response() }
 }
 
 async fn panel() -> Response {

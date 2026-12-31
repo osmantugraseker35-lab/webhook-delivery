@@ -14,6 +14,7 @@ mod store;
 mod users;
 pub mod util;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -92,9 +93,14 @@ pub async fn start(config: Config, listener: TcpListener) -> Result<Server> {
         server: dispatcher.me.id.clone(),
         allow_private: config.allow_private,
         secret_overlap: config.secret_overlap,
+        takeover: config.takeover,
         metrics,
         signals,
     };
+    // İlk sağlık sorusu dağıtıcının ilk turundan önce gelebilir.
+    let me = dispatcher.me.clone();
+    db.write(move |db| share::share(db, &me, &HashSet::new(), false, util::now())).await?;
+
     let mut http_stop = stopped.clone();
     let http = axum::serve(listener, api::router(Arc::new(shared))).with_graceful_shutdown(async move {
         let _ = http_stop.wait_for(|stop| *stop).await;

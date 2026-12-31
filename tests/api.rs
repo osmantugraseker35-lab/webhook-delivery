@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Receiver, TOKEN, serve};
+use common::{Receiver, TOKEN, serve, wait_until};
 use reqwest::Method;
 use serde_json::{Value, json};
 
@@ -105,4 +105,15 @@ async fn silinen_uc_noktanin_teslimleri_de_gider() {
     assert_eq!(status, 204);
     assert_eq!(server.api.get("/v1/deliveries").await["data"], json!([]));
     assert_eq!(server.api.get("/v1/endpoints").await["data"], json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dagitici_susunca_saglik_bozuk_der() {
+    let server = serve(|_| {}).await;
+    let health = async || server.api.request(Method::GET, "/healthz").send().await.unwrap().status().as_u16();
+    assert_eq!(health().await, 200);
+    let db = rusqlite::Connection::open(server.folder.path().join("kanca.db")).unwrap();
+    db.execute("UPDATE servers SET seen_at = 0", []).unwrap();
+    assert_eq!(health().await, 503);
+    wait_until("dağıtıcı yeniden ses verdi", async || health().await == 200).await;
 }

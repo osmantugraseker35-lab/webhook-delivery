@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_created ON events (created_at);
 
 CREATE TABLE IF NOT EXISTS deliveries (
-    id INTEGER PRIMARY KEY,
+    -- Silinen kimlik yeniden verilmez, yoldaki isteğin sonucu başka teslime yazılmasın.
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     event INTEGER NOT NULL REFERENCES events (seq) ON DELETE CASCADE,
     endpoint TEXT NOT NULL REFERENCES endpoints (id) ON DELETE CASCADE,
     status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'delivered', 'failed')),

@@ -180,7 +180,7 @@ async fn iki_surecten_biri_olunce_oteki_surdurur() {
             servers.len() == 1 && servers[0]["endpoints"] == ENDPOINTS
         })
         .await;
-        assert!(accepted.lock().unwrap().len() > before, "tek sunucu kalınca kabul durdu");
+        wait_until("tek sunucu kalınca kabul sürüyor", async || accepted.lock().unwrap().len() > before).await;
         processes[round % 2] = open(round % 2);
         wait_ready(&apis[round % 2]).await;
     }

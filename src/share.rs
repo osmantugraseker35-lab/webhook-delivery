@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use crate::error::Result;
@@ -80,6 +80,12 @@ pub fn share(db: &Connection, me: &Member, busy: &HashSet<String>, leaving: bool
         }
     }
     Ok(Share { waiting: waiting(db, &me.id)?, drain, alone })
+}
+
+/// Sunucunun en son ne zaman "buradayım" yazdığı.
+pub fn seen(db: &Connection, me: &str) -> Result<Option<i64>> {
+    let sql = "SELECT seen_at FROM servers WHERE id = ?1";
+    Ok(db.query_row(sql, [me], |row| row.get(0)).optional()?)
 }
 
 /// Sunucuyu listeden siler, elinde kalanları ötekilere bırakır.
