@@ -1,6 +1,6 @@
 # kanca
 
-[![test](https://github.com/osmantugraseker35-lab/kanca/actions/workflows/test.yml/badge.svg)](https://github.com/osmantugraseker35-lab/kanca/actions/workflows/test.yml)
+[![test](https://github.com/osmantugraseker35-lab/webhook-delivery/actions/workflows/test.yml/badge.svg)](https://github.com/osmantugraseker35-lab/webhook-delivery/actions/workflows/test.yml)
 
 Webhook teslim sunucusu. Uygulaman olayı bir kez kanca'ya yazar; hangi adreslere gideceği, imzalanması, alıcı kapalıysa yeniden denenmesi ve ne olup bittiğinin kaydı kanca'nın işidir.
 
@@ -12,7 +12,7 @@ Tek dosya çalışır, ayrı bir veritabanı ya da kuyruk istemez. Rust ile yaz�
 
 ## İndir
 
-Windows için [kanca-masaustu.exe](https://github.com/osmantugraseker35-lab/kanca/releases/latest/download/kanca-masaustu.exe): kurulum istemez, çift tıklayınca sunucu başlar ve panel kendi penceresinde açılır. Pencereyi kapatınca sunucu da kapanır.
+Windows için [webhook-delivery.exe](https://github.com/osmantugraseker35-lab/webhook-delivery/releases/latest/download/webhook-delivery.exe): kurulum istemez, çift tıklayınca sunucu başlar ve panel kendi penceresinde açılır. Pencereyi kapatınca sunucu da kapanır.
 
 - Sunucu yalnızca `127.0.0.1` dinler. Adres pencere başlığında yazar; 8080 doluysa boş bir port seçilir ve sonraki açılışlarda o kullanılır.
 - Panel üstündeki düğmeyle açık ve koyu tema arasında geçilir, seçim hatırlanır; seçmediysen sistem ayarına uyar.
@@ -24,7 +24,7 @@ Windows için [kanca-masaustu.exe](https://github.com/osmantugraseker35-lab/kanc
 
 ## Denemek için
 
-[Son sürümden](https://github.com/osmantugraseker35-lab/kanca/releases/latest) sistemine uygun dosyayı indir, aç ve çalıştır:
+[Son sürümden](https://github.com/osmantugraseker35-lab/webhook-delivery/releases/latest) sistemine uygun dosyayı indir, aç ve çalıştır:
 
 ```sh
 kanca --dene
@@ -200,11 +200,11 @@ Sunucular aynı makinede olmak zorunda, makineler arası çoğaltma yok. Olay g�
 
 A self-contained webhook delivery server: persist an event once, and kanca signs it ([Standard Webhooks](https://www.standardwebhooks.com/)), fans it out to matching endpoints, retries with backoff, disables dead endpoints and keeps a full attempt history. One Rust binary with embedded SQLite and a small web panel, no external queue.
 
-On Windows there is also [kanca-masaustu.exe](https://github.com/osmantugraseker35-lab/kanca/releases/latest/download/kanca-masaustu.exe), the same server and panel in its own window. It listens on `127.0.0.1` only (the address is in the title bar), needs no key for the panel, and keeps data under `%LOCALAPPDATA%\osmantugraseker35-lab\kanca\`. To publish from your own program, add an application user under **Yönetim** and use its key. The exe is unsigned, so Windows warns on first launch (**More info**, **Run anyway**). It needs WebView2 and checks GitHub for updates on start.
+On Windows there is also [webhook-delivery.exe](https://github.com/osmantugraseker35-lab/webhook-delivery/releases/latest/download/webhook-delivery.exe), the same server and panel in its own window. It listens on `127.0.0.1` only (the address is in the title bar), needs no key for the panel, and keeps data under `%LOCALAPPDATA%\osmantugraseker35-lab\kanca\`. To publish from your own program, add an application user under **Yönetim** and use its key. The exe is unsigned, so Windows warns on first launch (**More info**, **Run anyway**). It needs WebView2 and checks GitHub for updates on start.
 
 **Privacy and security.** User names, endpoint URLs and descriptions, event bodies, receiver responses, audit log names and signing secrets are encrypted in the database (XChaCha20-Poly1305). Event types, idempotency keys, timestamps and status codes are not. The key comes from `KANCA_DB_KEY`, or is generated in a file (DPAPI on Windows, mode 600 elsewhere); **if you lose it, the data cannot be recovered**. A 0.3 database is encrypted on first start and cannot go back. The CLI listens on `127.0.0.1` by default; use `--tls-cert` and `--tls-key` to listen elsewhere, or `--plain-http` behind a TLS proxy. Outbound connections are only your endpoints and, for the Windows app, the GitHub update check.
 
-Try it without any setup: download a [release](https://github.com/osmantugraseker35-lab/kanca/releases/latest) and run `kanca --dene`. It opens a panel with sample receivers (one healthy, one flaky, one slow, one broken) and throws everything away on exit.
+Try it without any setup: download a [release](https://github.com/osmantugraseker35-lab/webhook-delivery/releases/latest) and run `kanca --dene`. It opens a panel with sample receivers (one healthy, one flaky, one slow, one broken) and throws everything away on exit.
 
 Every person and application gets its own key with a role (admin, editor, publisher, viewer), keys can be limited to certain event types, and changes are logged with who made them. Several server processes on the same machine can share one database: each endpoint is leased to one of them, so nothing is sent twice when servers join or leave, and the rest take over within seconds when one dies.
 
