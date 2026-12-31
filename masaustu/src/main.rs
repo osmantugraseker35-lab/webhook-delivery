@@ -114,7 +114,7 @@ fn run(exe: Option<PathBuf>, show: usize) -> Result<(), Box<dyn std::error::Erro
     let mut attempt = 0;
     let (window, webview) = loop {
         let window = WindowBuilder::new()
-            .with_title(NAME)
+            .with_title("Webhook Delivery")
             .with_window_icon(Icon::from_resource(1, None).ok())
             .with_inner_size(LogicalSize::new(1280.0, 820.0))
             .build(&event_loop)?;
@@ -167,9 +167,9 @@ fn run(exe: Option<PathBuf>, show: usize) -> Result<(), Box<dyn std::error::Erro
     // Güncellemeye her açılışta bir kez, arayüzü bekletmeden ve sessizce bakılır.
     if let Some(exe) = exe {
         thread::spawn(move || {
-            update::cleanup(NAME, &exe);
+            update::cleanup("webhook-delivery", &exe);
             let mut fetch = |url: &str, sink: &mut dyn Write| net::get(url, sink);
-            let _ = update::update(NAME, &exe, env!("CARGO_PKG_VERSION"), &mut fetch, &update::starts);
+            let _ = update::update("webhook-delivery", &exe, env!("CARGO_PKG_VERSION"), &mut fetch, &update::starts);
         });
     }
 
@@ -199,7 +199,7 @@ fn run(exe: Option<PathBuf>, show: usize) -> Result<(), Box<dyn std::error::Erro
             }
             Event::UserEvent(Signal::Ready(port)) if !closing => {
                 let address = format!("http://127.0.0.1:{port}");
-                window.set_title(&format!("{NAME} - {address}"));
+                window.set_title(&format!("Webhook Delivery - {address}"));
                 *origin.lock().unwrap() = Some(format!("{address}/"));
                 let _ = webview.load_url(&format!("{address}/"));
             }
@@ -213,7 +213,7 @@ fn run(exe: Option<PathBuf>, show: usize) -> Result<(), Box<dyn std::error::Erro
                     return;
                 }
                 *origin.lock().unwrap() = None;
-                window.set_title(NAME);
+                window.set_title("Webhook Delivery");
                 match result {
                     // Kapanırken yeniden açıldıysa sunucu baştan başlar.
                     Ok(()) => (stop, running) = (Some(start(&data, &token, proxy.clone())), true),

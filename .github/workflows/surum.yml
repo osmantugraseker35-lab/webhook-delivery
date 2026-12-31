@@ -53,16 +53,16 @@ jobs:
         run: |
           surum=${GITHUB_REF_NAME#v}
           test "$surum" = "$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
-          cp "target/release/$AD" .
+          cp "target/release/kanca-masaustu.exe" "$AD"
           printf '{"surum":"%s","dosya":"%s","boyut":%s,"sha256":"%s"}\n' \
             "$surum" "$AD" "$(stat -c %s "$AD")" "$(sha256sum "$AD" | cut -c1-64)" > surum.json
         env:
-          AD: kanca-masaustu.exe
+          AD: webhook-delivery.exe
       - uses: actions/upload-artifact@v7
         with:
           name: kanca-masaustu
           path: |
-            masaustu/kanca-masaustu.exe
+            masaustu/webhook-delivery.exe
             masaustu/surum.json
 
   yayin:
@@ -72,8 +72,8 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
-      - run: sha256sum kanca-* > SHA256SUMS
+      - run: sha256sum kanca-* webhook-delivery.exe > SHA256SUMS
       - run: |
-          gh release create "$GITHUB_REF_NAME" kanca-* SHA256SUMS surum.json --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "Windows'ta \`kanca-masaustu.exe\`: indirip çift tıkla, panel kendi penceresinde açılır. Komut satırından denemek için indir, aç, \`kanca --dene\` çalıştır. Windows'ta \`dene.cmd\` dosyasına çift tıklamak yeter."
+          gh release create "$GITHUB_REF_NAME" kanca-* webhook-delivery.exe SHA256SUMS surum.json --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "On Windows, open webhook-delivery.exe. For the CLI, extract the archive and run kanca --dene."
         env:
           GH_TOKEN: ${{ github.token }}

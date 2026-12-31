@@ -3,7 +3,7 @@
 // Sayfa çizilmeden çalışsın diye head'de, defer olmadan yüklenir.
 const sistemKoyu = matchMedia("(prefers-color-scheme: dark)");
 const koyuMu = () => (document.documentElement.dataset.tema ?? (sistemKoyu.matches ? "koyu" : "acik")) === "koyu";
-const temaYazisi = () => (koyuMu() ? "Açık tema" : "Koyu tema");
+const temaYazisi = () => document.documentElement.lang === "en" ? (koyuMu() ? "Light theme" : "Dark theme") : (koyuMu() ? "Açık tema" : "Koyu tema");
 
 // localStorage porta bağlıdır, pencereli kanca başka porta geçebilir. Çerez porta bakmaz, o yüzden önce o okunur.
 const secilen = /(?:^|; )kanca_tema=(acik|koyu)/.exec(document.cookie)?.[1] ?? localStorage.getItem("kanca_tema");

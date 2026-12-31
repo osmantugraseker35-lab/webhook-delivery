@@ -1,18 +1,72 @@
 "use strict";
+(() => {
+    const key = 'webhook-delivery:language';
+    const url = new URL(location.href);
+    const requested = url.searchParams.get('lang');
+    let saved;
+    try { saved = localStorage.getItem(key); } catch {}
+    const lang = (requested === 'en' || requested === 'tr' ? requested : saved) === 'tr' ? 'tr' : 'en';
+    document.documentElement.lang = lang;
+    const labels = {
+  "kanca": "Webhook Delivery",
+  "Uç noktalar": "Endpoints",
+  "Teslimler": "Deliveries",
+  "Olay gönder": "Send event",
+  "Yönetim": "Administration",
+  "Çık": "Sign out",
+  "Bu panel JavaScript ile çalışır.": "Enable JavaScript to use this panel.",
+  "Bölümler": "Sections"
+};
+    if (lang === 'en') {
+      const translate = value => {
+        const text = value.trim();
+        return Object.hasOwn(labels, text) ? value.replace(text, () => labels[text]) : value;
+      };
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (!node.parentElement.closest('script,style,pre,code,textarea,[contenteditable]')) node.data = translate(node.data);
+      }
+      for (const attr of ['aria-label','title','placeholder','data-koyu','data-acik']) {
+        for (const el of document.querySelectorAll('[' + attr + ']')) el.setAttribute(attr, translate(el.getAttribute(attr)));
+      }
+    }
+    const theme = document.querySelector('#tema, button.tema, #theme');
+    
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = false ? 'plain' : 'language-switch';
+    button.textContent = lang === 'en' ? 'Türkçe' : 'English';
+    button.lang = lang === 'en' ? 'tr' : 'en';
+    button.onclick = () => {
+      const next = button.lang;
+      try { localStorage.setItem(key, next); } catch {}
+      const current = new URL(location.href);
+      current.searchParams.set('lang', next);
+      location.assign(current.href);
+    };
+    const place = () => {
+      const anchor = document.querySelector('.giris .tema, #ust .tema');
+      if (anchor && anchor.previousElementSibling !== button) anchor.before(button);
+    };
+    new MutationObserver(place).observe(document.body, {childList: true, subtree: true});
+    place();
+  })();
+"use strict";
 
 const SAYFA = 50;
 const YENILEME_MS = 3000;
 const DURUM = {
   pending: ["Bekliyor", "bekliyor"],
   delivered: ["Teslim edildi", "iyi"],
-  failed: ["Başarısız", "kotu"],
+  failed: [(document.documentElement.lang === "en" ? "Failed" : "Başarısız"), "kotu"],
 };
 
 const YETKI = {
-  admin: ["Yönetici", "Her şeyi yapar, kullanıcıları yönetir"],
-  editor: ["Düzenleyen", "Uç noktaları yönetir, olay gönderir"],
-  publisher: ["Uygulama", "Yalnızca olay gönderir"],
-  viewer: ["İzleyen", "Yalnızca bakar, imza anahtarlarını göremez"],
+  admin: [(document.documentElement.lang === "en" ? "Administrator" : "Yönetici"), "Her şeyi yapar, kullanıcıları yönetir"],
+  editor: [(document.documentElement.lang === "en" ? "Editor" : "Düzenleyen"), "Uç noktaları yönetir, olay gönderir"],
+  publisher: [(document.documentElement.lang === "en" ? "Application" : "Uygulama"), "Yalnızca olay gönderir"],
+  viewer: [(document.documentElement.lang === "en" ? "Viewer" : "İzleyen"), "Yalnızca bakar, imza anahtarlarını göremez"],
 };
 const BOLUMLER = {
   admin: ["#/", "#/teslimler", "#/gonder", "#/yonetim"],
@@ -138,9 +192,9 @@ function girisSayfasi() {
         uyar(hata.message);
       }
     },
-  }, h("label", {}, "Erişim anahtarı", kutu, h("small", {}, "Yöneticinin sana verdiği anahtar ya da sunucunun KANCA_TOKEN değeri.")),
-  h("div", {}, h("button", { class: "ana" }, "Gir")));
-  ana.replaceChildren(h("div", { class: "giris" }, h("h1", {}, "kanca"), form, temaDugmesi()));
+  }, h("label", {}, (document.documentElement.lang === "en" ? "Access key" : "Erişim anahtarı"), kutu, h("small", {}, (document.documentElement.lang === "en" ? "Use the key your administrator provided or the server’s KANCA_TOKEN value." : "Yöneticinin sana verdiği anahtar ya da sunucunun KANCA_TOKEN değeri."))),
+  h("div", {}, h("button", { class: "ana" }, (document.documentElement.lang === "en" ? "Sign in" : "Gir"))));
+  ana.replaceChildren(h("div", { class: "giris" }, h("h1", {}, "Webhook Delivery"), form, temaDugmesi()));
   kutu.focus();
 }
 
@@ -174,10 +228,10 @@ function noktaSatiri(nokta, yeni) {
       }) : null,
       dugme("Düzenle", async (kendisi) => {
         form.hidden = !form.hidden;
-        kendisi.textContent = form.hidden ? "Düzenle" : "Vazgeç";
+        kendisi.textContent = form.hidden ? "Düzenle" : (document.documentElement.lang === "en" ? "Cancel" : "Vazgeç");
         if (!form.hidden) form.querySelector("input").focus();
       }),
-      dugme(nokta.enabled ? "Kapat" : "Aç", async () => {
+      dugme(nokta.enabled ? (document.documentElement.lang === "en" ? "Close" : "Kapat") : "Aç", async () => {
         await istek(yol, "PATCH", { enabled: !nokta.enabled });
         await noktalarSayfasi();
       }),
@@ -193,7 +247,7 @@ function noktaSatiri(nokta, yeni) {
         const yeni = await istek(`${yol}/secret/rotate`, "POST");
         goster(`${yeni.secret}\nEski anahtar ${saat.format(new Date(yeni.old_secret_valid_until))} tarihine kadar geçerli.`);
       }),
-      dugme("Sil", async () => {
+      dugme((document.documentElement.lang === "en" ? "Delete" : "Sil"), async () => {
         if (!confirm(`${nokta.url} ve bütün teslim geçmişi silinsin mi? Geri alınamaz.`)) return;
         await istek(yol, "DELETE");
         await noktalarSayfasi();
@@ -228,7 +282,7 @@ function noktaFormu(nokta) {
   h("label", {}, "Adres", adres),
   h("label", {}, "Açıklama (isteğe bağlı)", aciklama),
   h("label", {}, "Olay türleri", olaylar, h("small", {}, "Virgülle ayır. Boş bırakırsan bütün olaylar gönderilir.")),
-  h("div", {}, h("button", { class: "ana" }, "Kaydet")));
+  h("div", {}, h("button", { class: "ana" }, (document.documentElement.lang === "en" ? "Save" : "Kaydet"))));
 }
 
 async function noktalarSayfasi(yeni) {
@@ -239,12 +293,12 @@ async function noktalarSayfasi(yeni) {
     class: "ana",
     onclick() {
       form.hidden = !form.hidden;
-      ac.textContent = form.hidden ? "Uç nokta ekle" : "Vazgeç";
+      ac.textContent = form.hidden ? "Uç nokta ekle" : (document.documentElement.lang === "en" ? "Cancel" : "Vazgeç");
       form.querySelector("input").focus();
     },
   }, "Uç nokta ekle");
   ana.replaceChildren(
-    h("div", { class: "baslik" }, h("h1", {}, "Uç noktalar"), duzenler() ? ac : null),
+    h("div", { class: "baslik" }, h("h1", {}, (document.documentElement.lang === "en" ? "Endpoints" : "Uç noktalar")), duzenler() ? ac : null),
     form,
     ...(data.length ? data.map((n) => noktaSatiri(n, n.id === yeni?.id ? yeni : null)) : [h("p", { class: "soluk" }, duzenler() ? "Henüz uç nokta yok. Olayların gönderileceği ilk adresi ekle." : "Henüz uç nokta yok.")]),
   );
@@ -306,7 +360,7 @@ async function teslimlerSayfasi(parametreler) {
   };
   await yenile();
   ana.replaceChildren(
-    h("div", { class: "baslik" }, h("h1", {}, "Teslimler")),
+    h("div", { class: "baslik" }, h("h1", {}, (document.documentElement.lang === "en" ? "Deliveries" : "Teslimler"))),
     h("div", { class: "suzgec" },
       secim("status", "Durum", [["", "Hepsi"], ...Object.entries(DURUM).map(([k, [metin]]) => [k, metin])]),
       secim("endpoint", "Uç nokta", [["", "Hepsi"], ...adresler])),
@@ -395,7 +449,7 @@ function gonderSayfasi() {
     : "Noktayla ayrılır. siparis.* bekleyen uç noktalara siparis.odendi de gider.")),
   h("label", {}, "Veri (JSON)", veri),
   h("div", { class: "dugmeler" },
-    h("button", { class: "ana" }, "Gönder"),
+    h("button", { class: "ana" }, (document.documentElement.lang === "en" ? "Send" : "Gönder")),
     dugme("curl komutunu kopyala", async (kendisi) => {
       const govde = JSON.stringify(oku()).replaceAll("'", "'\\''");
       await navigator.clipboard.writeText(`curl ${location.origin}/v1/events -H "Authorization: Bearer $KANCA_TOKEN" -d '${govde}'`);
@@ -403,7 +457,7 @@ function gonderSayfasi() {
       setTimeout(() => (kendisi.textContent = "curl komutunu kopyala"), 1500);
     })),
   sonuc);
-  ana.replaceChildren(h("div", { class: "baslik" }, h("h1", {}, "Olay gönder")), form);
+  ana.replaceChildren(h("div", { class: "baslik" }, h("h1", {}, (document.documentElement.lang === "en" ? "Send event" : "Olay gönder"))), form);
 }
 
 // Yönetim
@@ -431,13 +485,13 @@ function kullaniciFormu(kisi, bitince) {
         uyar(hata.message);
       }
     },
-  }, h("label", {}, "Ad", ad), h("label", {}, "Yetki", yetki), olayKutusu, h("div", {}, h("button", { class: "ana" }, "Kaydet")));
+  }, h("label", {}, "Ad", ad), h("label", {}, "Yetki", yetki), olayKutusu, h("div", {}, h("button", { class: "ana" }, (document.documentElement.lang === "en" ? "Save" : "Kaydet"))));
 }
 
 function anahtarKutusu(anahtar) {
   return h("div", {}, h("p", {}, "Erişim anahtarı yalnızca şimdi görünür, kopyalayıp sakla."),
     h("code", { class: "anahtar" }, anahtar),
-    h("div", { class: "dugmeler" }, dugme("Kopyala", async (kendisi) => {
+    h("div", { class: "dugmeler" }, dugme((document.documentElement.lang === "en" ? "Copy" : "Kopyala"), async (kendisi) => {
       await navigator.clipboard.writeText(anahtar);
       kendisi.textContent = "Kopyalandı";
     })));
@@ -451,23 +505,23 @@ function kullaniciSatiri(kisi, yeni) {
   return h("section", { class: "nokta" },
     h("div", { class: "ust" }, h("strong", { class: "adres" }, kisi.name), kisi.enabled
       ? h("span", { class: "soluk durum" }, ...(kisi.last_used_at ? ["Son kullanım ", zaman(kisi.last_used_at)] : ["Hiç kullanılmadı"]))
-      : h("span", { class: "kotu durum" }, "Kapalı")),
+      : h("span", { class: "kotu durum" }, (document.documentElement.lang === "en" ? "Disabled" : "Kapalı"))),
     h("p", { class: "soluk" }, bilgi.filter(Boolean).join(" · ")),
     h("div", { class: "dugmeler" },
       dugme("Düzenle", async (kendisi) => {
         form.hidden = !form.hidden;
-        kendisi.textContent = form.hidden ? "Düzenle" : "Vazgeç";
+        kendisi.textContent = form.hidden ? "Düzenle" : (document.documentElement.lang === "en" ? "Cancel" : "Vazgeç");
         if (!form.hidden) form.querySelector("input").focus();
       }),
       dugme("Anahtarı yenile", async () => {
         if (!confirm(`${kisi.name} için yeni anahtar üretilsin mi? Eskisi hemen geçersiz olur.`)) return;
         kutu.replaceChildren(anahtarKutusu((await istek(`${yol}/token/rotate`, "POST")).token));
       }),
-      dugme(kisi.enabled ? "Kapat" : "Aç", async () => {
+      dugme(kisi.enabled ? (document.documentElement.lang === "en" ? "Close" : "Kapat") : "Aç", async () => {
         await istek(yol, "PATCH", { enabled: !kisi.enabled });
         await yonetimSayfasi();
       }),
-      dugme("Sil", async () => {
+      dugme((document.documentElement.lang === "en" ? "Delete" : "Sil"), async () => {
         if (!confirm(`${kisi.name} silinsin mi? Anahtarı hemen geçersiz olur.`)) return;
         await istek(yol, "DELETE");
         await yonetimSayfasi();
@@ -488,7 +542,7 @@ async function yonetimSayfasi(yeni) {
     class: "ana",
     onclick() {
       form.hidden = !form.hidden;
-      ac.textContent = form.hidden ? "Kullanıcı ekle" : "Vazgeç";
+      ac.textContent = form.hidden ? "Kullanıcı ekle" : (document.documentElement.lang === "en" ? "Cancel" : "Vazgeç");
       if (!form.hidden) form.querySelector("input").focus();
     },
   }, "Kullanıcı ekle");
