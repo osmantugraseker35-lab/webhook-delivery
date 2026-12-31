@@ -10,6 +10,16 @@ Tek dosya çalışır, ayrı bir veritabanı ya da kuyruk istemez. Rust ile yaz�
 
 *[English summary below.](#english)*
 
+## Denemek için
+
+[Son sürümden](https://github.com/osmantugraseker35-lab/kanca/releases/latest) sistemine uygun dosyayı indir, aç ve çalıştır:
+
+```sh
+kanca --dene
+```
+
+Tarayıcıda dolu bir panel açılır: biri hep çalışan, biri ara sıra bakıma giren, biri yavaş, biri hep hata veren dört alıcı ve birkaç sipariş. **Olay gönder** sayfasından kendin de olay yollayıp yeniden denemeleri izleyebilirsin. Kapatınca hepsi silinir.
+
 ## Çalıştırma
 
 ```sh
@@ -117,6 +127,8 @@ Tek süreçtir, aynı veritabanını iki sunucu açamaz (ikincisi başlamayı re
 ## English
 
 A self-contained webhook delivery server: persist an event once, and kanca signs it ([Standard Webhooks](https://www.standardwebhooks.com/)), fans it out to matching endpoints, retries with backoff, disables dead endpoints and keeps a full attempt history. One Rust binary with embedded SQLite and a small web panel, no external queue.
+
+Try it without any setup: download a [release](https://github.com/osmantugraseker35-lab/kanca/releases/latest) and run `kanca --dene`. It opens a panel with sample receivers (one healthy, one flaky, one slow, one broken) and throws everything away on exit.
 
 An event is acknowledged only after it is fsynced. Concurrent writes share one fsync (group commit), which takes throughput from about 350 events/s with a single client to about 12,000 events/s with 256 clients on a desktop i5. A test repeatedly kills the server process under load and checks that every acknowledged event still reaches the receiver.
 

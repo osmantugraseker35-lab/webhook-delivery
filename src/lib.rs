@@ -2,6 +2,7 @@
 
 mod api;
 mod db;
+pub mod demo;
 mod dispatcher;
 mod error;
 mod guard;

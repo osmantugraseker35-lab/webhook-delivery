@@ -59,7 +59,7 @@ p { margin: 8px 0; max-width: 70ch; }
 .kotu { color: var(--kotu); }
 .bekliyor { color: var(--bekliyor); }
 
-button, input, select { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; }
 button {
   min-height: 36px;
   padding: 6px 12px;
@@ -73,7 +73,7 @@ button.ana { color: var(--vurgu-ustu); background: var(--vurgu); border-color: v
 button.ana:hover { filter: brightness(1.12); }
 button.yazi { border-color: transparent; }
 button:disabled { opacity: .55; cursor: default; }
-input, select {
+input, select, textarea {
   min-height: 36px;
   padding: 6px 8px;
   background: var(--zemin);
@@ -86,6 +86,7 @@ label small { color: var(--soluk); font-size: 13px; }
 .giris { max-width: 380px; margin: 12vh auto 0; }
 .giris form, .ekle { display: grid; gap: 14px; margin-top: 16px; }
 .ekle { max-width: 620px; padding: 16px 0 24px; }
+textarea { width: 100%; font: 13px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; resize: vertical; }
 .dugmeler { display: flex; flex-wrap: wrap; gap: 8px; }
 
 .nokta { padding: 16px 0; border-top: 1px solid var(--cizgi); }

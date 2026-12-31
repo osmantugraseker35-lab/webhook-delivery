@@ -18,8 +18,14 @@ struct Options {
     #[arg(long, env = "KANCA_DB", default_value = "kanca.db")]
     db: PathBuf,
     /// API erişim anahtarı, en az 16 karakter
-    #[arg(long, env = "KANCA_TOKEN", hide_env_values = true)]
-    token: String,
+    #[arg(long, env = "KANCA_TOKEN", hide_env_values = true, required_unless_present = "dene")]
+    token: Option<String>,
+    /// Kurmadan dene: geçici veritabanı, hazır alıcılar ve örnek olaylarla açılır, kapanınca silinir
+    #[arg(long, conflicts_with_all = ["db", "token"])]
+    dene: bool,
+    /// Denerken paneli tarayıcıda açma
+    #[arg(long, requires = "dene")]
+    tarayici_acma: bool,
     /// Başarısız denemelerden sonra sırayla beklenecek süreler
     #[arg(long, env = "KANCA_RETRIES", value_delimiter = ',', value_parser = parse_duration,
           default_value = "5s,5m,30m,2h,5h,10h,14h")]
@@ -60,18 +66,26 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(options: Options) -> kanca::Result<()> {
-    if options.token.len() < 16 {
+async fn run(mut options: Options) -> kanca::Result<()> {
+    let folder = options.dene.then(kanca::demo::Folder::new).transpose()?;
+    if let Some(folder) = &folder {
+        options.db = folder.db();
+        options.token = Some(kanca::demo::token());
+        options.retries = [3, 5, 10, 20].map(Duration::from_secs).into();
+        options.allow_private = true;
+    }
+    let token = options.token.unwrap_or_default();
+    if token.len() < 16 {
         return Err(kanca::Error::Invalid("Erişim anahtarı en az 16 karakter olmalı.".into()));
     }
-    if options.allow_private {
+    if options.allow_private && !options.dene {
         tracing::warn!("iç ağ adreslerine gönderim açık, bunu canlı ortamda kullanma");
     }
     let listener = TcpListener::bind(options.addr).await?;
     let address = listener.local_addr()?;
     let config = kanca::Config {
         db: options.db,
-        token: options.token,
+        token: token.clone(),
         retries: options.retries,
         timeout: options.timeout,
         per_endpoint: options.per_endpoint.into(),
@@ -83,6 +97,15 @@ async fn run(options: Options) -> kanca::Result<()> {
     };
     let server = kanca::start(config, listener).await?;
     tracing::info!("http://{address} dinleniyor");
+    if options.dene {
+        let server = format!("http://{address}");
+        kanca::demo::fill(&server, &token).await?;
+        let panel = format!("{server}/#anahtar={token}");
+        println!("Panel: {panel}\nKapatmak için Ctrl+C. Deneme verileri kapanınca silinir.");
+        if !options.tarayici_acma {
+            kanca::demo::browse(&panel);
+        }
+    }
     wait_for_signal().await?;
     tracing::info!("kapanıyor, yoldaki istekler bekleniyor");
     server.stop().await

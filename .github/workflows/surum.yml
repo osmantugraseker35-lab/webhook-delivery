@@ -1,0 +1,52 @@
+name: sürüm
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  derle:
+    strategy:
+      matrix:
+        include:
+          - { os: windows-latest, ad: kanca-windows-x64.zip }
+          - { os: ubuntu-22.04, ad: kanca-linux-x64.tar.gz }
+          - { os: macos-latest, ad: kanca-macos-arm64.tar.gz }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release --locked
+      - run: |
+          mkdir kanca-paket
+          cp README.md LICENSE kanca-paket/
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/release/kanca.exe kanca-paket/
+            printf '@"%%~dp0kanca.exe" --dene\r\n@pause\r\n' > kanca-paket/dene.cmd
+            7z a "${{ matrix.ad }}" ./kanca-paket/*
+          else
+            cp target/release/kanca kanca-paket/
+            tar -czf "${{ matrix.ad }}" -C kanca-paket .
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.ad }}
+          path: ${{ matrix.ad }}
+
+  yayin:
+    needs: derle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - run: sha256sum kanca-* > SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" kanca-* SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "Denemek için indir, aç, \`kanca --dene\` çalıştır. Windows'ta \`dene.cmd\` dosyasına çift tıklamak yeter."
+        env:
+          GH_TOKEN: ${{ github.token }}
