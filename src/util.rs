@@ -1,5 +1,9 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde::{Serialize, Serializer};
+
+const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
+
 /// Unix zamanı, milisaniye.
 pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
@@ -7,13 +11,28 @@ pub fn now() -> i64 {
 
 /// Oluşturulma sırasına göre sıralanan rastgele kimlik: 48 bit zaman, 80 bit rastgele.
 pub fn new_id(prefix: &str) -> String {
-    const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
     let bits = (now() as u128) << 80 | (rand::random::<u128>() >> 48);
     let mut id = format!("{prefix}_");
     for i in (0..26).rev() {
         id.push(ALPHABET[(bits >> (i * 5)) as usize & 31] as char);
     }
     id
+}
+
+/// 160 bit rastgele erişim anahtarı.
+pub fn new_token() -> String {
+    let bytes: [u8; 32] = rand::random();
+    let mut token = String::from("kanca_");
+    token.extend(bytes.iter().map(|byte| ALPHABET[(byte & 31) as usize] as char));
+    token
+}
+
+pub fn date<S: Serializer>(ms: &i64, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&iso8601(*ms))
+}
+
+pub fn maybe_date<S: Serializer>(ms: &Option<i64>, serializer: S) -> Result<S::Ok, S::Error> {
+    ms.map(iso8601).serialize(serializer)
 }
 
 /// 2026-12-31T09:05:00.000Z

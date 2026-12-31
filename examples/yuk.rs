@@ -34,7 +34,7 @@ async fn measure(clients: usize) {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let config = kanca::Config {
         db: folder.path().join("yuk.db"),
-        token: TOKEN.into(),
+        token: Some(TOKEN.into()),
         retries: vec![Duration::from_secs(1); 5],
         timeout: Duration::from_secs(10),
         per_endpoint: 64,
@@ -43,6 +43,7 @@ async fn measure(clients: usize) {
         disable_after: Duration::from_secs(86_400),
         retention: Duration::from_secs(86_400),
         secret_overlap: Duration::from_secs(86_400),
+        takeover: Duration::from_secs(10),
     };
     let server = kanca::start(config, listener).await.unwrap();
     let client = reqwest::Client::new();

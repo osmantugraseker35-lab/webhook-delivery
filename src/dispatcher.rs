@@ -4,6 +4,9 @@
 //! taşır. Cevap vermeyen bir alıcı yalnızca kendi kulvarını doldurur, ötekiler
 //! beklemez. Kulvarlar bellektedir; asıl kayıt veritabanında durduğu için süreç
 //! ölürse yarım kalan her teslim açılışta yeniden denenir.
+//!
+//! Veritabanını birkaç sunucu paylaşıyorsa her biri yalnızca kendine düşen uç
+//! noktalara gönderir, kimin neye baktığını `share` belirler.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -11,12 +14,13 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
-use tokio::time::{Instant, sleep, sleep_until, timeout};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until};
 
 use crate::db::Db;
 use crate::error::Result;
 use crate::metrics::Metrics;
 use crate::sender::Sender;
+use crate::share::{self, Member};
 use crate::store::{self, Due, Policy, Verdict};
 use crate::util::now;
 
@@ -35,11 +39,17 @@ struct Lane {
     next: Option<i64>,
     in_flight: HashSet<i64>,
     served: u64,
+    /// Başka bir sunucuya geçecek, yoldakiler bitene kadar yenisi başlamaz.
+    draining: bool,
 }
 
 impl Lane {
     fn wake_at(&mut self, at: i64) {
         self.next = Some(self.next.map_or(at, |next| next.min(at)));
+    }
+
+    fn has_room(&self, limit: usize) -> bool {
+        !self.draining && self.in_flight.len() < limit
     }
 
     /// Okunan teslimlerden yola çıkacakları seçer ve kulvarın bir daha ne zaman bakılacağını belirler.
@@ -74,39 +84,88 @@ pub struct Dispatcher {
     pub metrics: Arc<Metrics>,
     pub limits: Limits,
     pub signals: mpsc::UnboundedSender<Signal>,
+    pub me: Member,
+    /// Veritabanına her yazıldığında değişir.
+    pub writes: watch::Receiver<i64>,
 }
 
 impl Dispatcher {
-    pub async fn run(self, mut inbox: mpsc::UnboundedReceiver<Signal>, mut stop: watch::Receiver<bool>) -> Result<()> {
+    pub async fn run(
+        mut self,
+        mut inbox: mpsc::UnboundedReceiver<Signal>,
+        mut stop: watch::Receiver<bool>,
+    ) -> Result<()> {
         let mut lanes: HashMap<String, Lane> = HashMap::new();
-        for (endpoint, at) in self.db.read(store::waiting).await? {
-            lanes.entry(endpoint).or_default().wake_at(at);
-        }
+        let mut beat = interval(self.me.takeover / 5);
+        beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut alone = true;
         let mut turn = 0;
         while !*stop.borrow() {
             self.start_due(&mut lanes, &mut turn).await;
+            let wake = self.wake_time(&lanes);
             tokio::select! {
+                _ = beat.tick() => alone = self.share(&mut lanes, false).await.unwrap_or(alone),
+                // Olayı başka bir sunucu almış olabilir, onun haberi buraya yalnızca veritabanından gelir.
+                Ok(()) = self.writes.changed(), if !alone => self.look(&mut lanes).await,
                 Some(signal) = inbox.recv() => {
                     apply(&mut lanes, signal);
                     while let Ok(signal) = inbox.try_recv() {
                         apply(&mut lanes, signal);
                     }
                 }
-                () = sleep_until(self.wake_time(&lanes)) => {}
+                () = sleep_until(wake) => {}
                 _ = stop.changed() => {}
+            }
+            // Boşalan uç nokta yeni sahibini bir sonraki tura kadar beklemesin.
+            if lanes.values().any(|lane| lane.draining && lane.in_flight.is_empty()) {
+                alone = self.share(&mut lanes, false).await.unwrap_or(alone);
             }
         }
         // Yoldakiler bitsin. Bitmeyen olursa kaydı "bekliyor" durduğu için açılışta yeniden gider.
-        let finish = async {
-            while lanes.values().any(|lane| !lane.in_flight.is_empty()) {
-                let Some(signal) = inbox.recv().await else { break };
-                apply(&mut lanes, signal);
+        let limit = Instant::now() + GRACE;
+        beat.reset_immediately();
+        while lanes.values().any(|lane| !lane.in_flight.is_empty()) {
+            tokio::select! {
+                // Boştakiler beklemeden öteki sunuculara geçsin.
+                _ = beat.tick() => { self.share(&mut lanes, true).await; }
+                Some(signal) = inbox.recv() => apply(&mut lanes, signal),
+                () = sleep_until(limit) => {
+                    tracing::warn!("süre doldu, yarım kalan istekler yeniden denenecek");
+                    break;
+                }
             }
-        };
-        if timeout(GRACE, finish).await.is_err() {
-            tracing::warn!("süre doldu, yarım kalan istekler açılışta yeniden denenecek");
         }
-        Ok(())
+        let me = self.me.id;
+        self.db.write(move |db| share::leave(db, &me)).await
+    }
+
+    /// Yaşadığını bildirir ve uç nokta paylaşımını yeniler. Tek sunucu olup olmadığını döndürür.
+    ///
+    /// Bitene kadar yeni gönderim başlamaz, yoksa o arada devredilen bir uç noktaya iki sunucu birden gönderirdi.
+    async fn share(&self, lanes: &mut HashMap<String, Lane>, leaving: bool) -> Option<bool> {
+        let busy = lanes.iter().filter(|(_, lane)| !lane.in_flight.is_empty()).map(|(id, _)| id.clone()).collect();
+        let me = self.me.clone();
+        match self.db.write(move |db| share::share(db, &me, &busy, leaving, now())).await {
+            Ok(share) => {
+                wake(lanes, share.waiting);
+                for (endpoint, lane) in lanes.iter_mut() {
+                    lane.draining = share.drain.contains(endpoint);
+                }
+                Some(share.alone)
+            }
+            Err(error) => {
+                tracing::error!(%error, "sunucular arası paylaşım yenilenemedi");
+                None
+            }
+        }
+    }
+
+    async fn look(&self, lanes: &mut HashMap<String, Lane>) {
+        let me = self.me.id.clone();
+        match self.db.read(move |db| share::waiting(db, &me)).await {
+            Ok(waiting) => wake(lanes, waiting),
+            Err(error) => tracing::error!(%error, "bekleyen teslimler okunamadı"),
+        }
     }
 
     async fn start_due(&self, lanes: &mut HashMap<String, Lane>, turn: &mut u64) {
@@ -114,9 +173,7 @@ impl Dispatcher {
         let mut free = self.limits.total - lanes.values().map(|lane| lane.in_flight.len()).sum::<usize>();
         let mut ready: Vec<(&String, &mut Lane)> = lanes
             .iter_mut()
-            .filter(|(_, lane)| {
-                lane.next.is_some_and(|next| next <= time) && lane.in_flight.len() < self.limits.per_endpoint
-            })
+            .filter(|(_, lane)| lane.next.is_some_and(|next| next <= time) && lane.has_room(self.limits.per_endpoint))
             .collect();
         // Toplam sınır dolunca hep aynı kulvarlar beslenmesin, en uzun süredir bakılmayan öne geçer.
         ready.sort_by_key(|(_, lane)| lane.served);
@@ -127,8 +184,8 @@ impl Dispatcher {
             }
             // Yoldakiler de veritabanında bekliyor görünür, onları eleyince elde `room` kadar yeni kalsın.
             let limit = room + lane.in_flight.len();
-            let key = endpoint.clone();
-            let (found, later) = match self.db.read(move |db| store::due(db, &key, time, limit)).await {
+            let (me, key) = (self.me.id.clone(), endpoint.clone());
+            let (found, later) = match self.db.read(move |db| store::due(db, &me, &key, time, limit)).await {
                 Ok(found) => found,
                 Err(error) => {
                     tracing::error!(%error, endpoint, "bekleyen teslimler okunamadı");
@@ -183,11 +240,17 @@ impl Dispatcher {
         let busy = lanes.values().map(|lane| lane.in_flight.len()).sum::<usize>() >= self.limits.total;
         let next = lanes
             .values()
-            .filter(|lane| !busy && lane.in_flight.len() < self.limits.per_endpoint)
+            .filter(|lane| !busy && lane.has_room(self.limits.per_endpoint))
             .filter_map(|lane| lane.next)
             .min();
         let wait = next.map_or(3_600_000, |next| (next - now()).clamp(0, 3_600_000));
         Instant::now() + Duration::from_millis(wait as u64)
+    }
+}
+
+fn wake(lanes: &mut HashMap<String, Lane>, waiting: Vec<(String, i64)>) {
+    for (endpoint, at) in waiting {
+        lanes.entry(endpoint).or_default().wake_at(at);
     }
 }
 

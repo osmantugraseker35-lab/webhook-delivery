@@ -89,6 +89,11 @@ pub async fn fill(server: &str, token: &str) -> Result<()> {
         send("endpoints", json!({ "url": format!("{to}/{name}"), "description": description, "events": events }))
             .await?;
     }
+    for (name, role, events) in
+        [("Mağaza uygulaması", "publisher", vec!["siparis.*", "uye.*"]), ("Destek ekibi", "viewer", vec![])]
+    {
+        send("users", json!({ "name": name, "role": role, "events": events })).await?;
+    }
     for (kind, data) in [
         ("siparis.odendi", json!({ "siparis": 4821, "tutar": 249.90 })),
         ("siparis.odendi", json!({ "siparis": 4822, "tutar": 89.50 })),

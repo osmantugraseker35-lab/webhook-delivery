@@ -98,6 +98,9 @@ details { margin-top: 10px; }
 summary { width: max-content; padding: 4px 0; color: var(--soluk); cursor: pointer; }
 summary:hover { color: var(--yazi); }
 details .dugmeler { margin-top: 6px; }
+.nokta > div:empty { display: none; }
+.nokta > .dugmeler + form + div { margin-top: 14px; }
+.anahtar + .dugmeler { margin-top: 10px; }
 .anahtar { display: block; white-space: pre-wrap; margin: 8px 0 0; padding: 8px 10px; background: var(--yuzey); overflow-wrap: anywhere; }
 code, pre { font: 13px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; }
 
@@ -115,8 +118,10 @@ dt { color: var(--soluk); }
 dd { margin: 0; overflow-wrap: anywhere; }
 
 @media (max-width: 640px) {
-  header { gap: 12px; padding: 0 12px; }
-  header .ad { display: none; }
+  header { flex-wrap: wrap; gap: 0 12px; padding: 4px 12px 0; }
+  #kim { margin-left: auto; }
+  nav { order: 1; flex: 1 0 100%; justify-content: space-between; }
+  nav a { padding: 10px 2px 8px; }
   main { padding: 16px 12px; }
   nav a, header button { min-height: 44px; }
   button, input, select { min-height: 44px; }

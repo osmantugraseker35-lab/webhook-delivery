@@ -3,24 +3,17 @@
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
-use crate::util::iso8601;
+use crate::share;
+use crate::util::{date, iso8601, maybe_date};
 
 pub const SCHEMA: &str = include_str!("schema.sql");
 
 const ENDPOINT: Error = Error::NotFound("Uç nokta");
 const DELIVERY: Error = Error::NotFound("Teslim");
-
-fn date<S: Serializer>(ms: &i64, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(&iso8601(*ms))
-}
-
-fn maybe_date<S: Serializer>(ms: &Option<i64>, serializer: S) -> Result<S::Ok, S::Error> {
-    ms.map(iso8601).serialize(serializer)
-}
 
 #[derive(Serialize, Debug)]
 pub struct Endpoint {
@@ -120,8 +113,11 @@ pub fn change_endpoint(db: &Connection, id: &str, change: &EndpointChange) -> Re
     endpoint(db, id)
 }
 
-pub fn delete_endpoint(db: &Connection, id: &str) -> Result<()> {
-    if db.execute("DELETE FROM endpoints WHERE id = ?1", [id])? == 0 { Err(ENDPOINT) } else { Ok(()) }
+/// Silinen uç noktanın adresini döndürür.
+pub fn delete_endpoint(db: &Connection, id: &str) -> Result<String> {
+    db.query_row("DELETE FROM endpoints WHERE id = ?1 RETURNING url", [id], |row| row.get(0))
+        .optional()?
+        .ok_or(ENDPOINT)
 }
 
 pub fn secret(db: &Connection, id: &str) -> Result<Vec<u8>> {
@@ -209,7 +205,7 @@ fn insert_event(db: &Connection, event: &NewEvent, digest: &[u8], endpoints: &[S
 }
 
 /// "siparis.*" hem "siparis.yeni" hem "siparis.iade.onay" ile eşleşir.
-fn matches(filter: &str, kind: &str) -> bool {
+pub fn matches(filter: &str, kind: &str) -> bool {
     match filter.strip_suffix(".*") {
         Some(prefix) => kind.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('.')),
         None => filter == kind,
@@ -227,8 +223,11 @@ pub struct Due {
     pub secrets: Vec<Vec<u8>>,
 }
 
-/// Uç noktanın zamanı gelmiş teslimleri ve ondan sonraki en yakın zaman.
-pub fn due(db: &Connection, endpoint: &str, now: i64, limit: usize) -> Result<(Vec<Due>, Option<i64>)> {
+/// Uç noktanın zamanı gelmiş teslimleri ve ondan sonraki en yakın zaman. Uç nokta başka sunucununsa boş döner.
+pub fn due(db: &Connection, me: &str, endpoint: &str, now: i64, limit: usize) -> Result<(Vec<Due>, Option<i64>)> {
+    if !share::owns(db, me, endpoint)? {
+        return Ok((Vec::new(), None));
+    }
     let rows = db
         .prepare_cached(
             "SELECT d.id, e.id, e.body, p.url, p.secret, IIF(p.old_secret_until > ?2, p.old_secret, NULL)
@@ -247,15 +246,6 @@ pub fn due(db: &Connection, endpoint: &str, now: i64, limit: usize) -> Result<(V
         )?
         .query_row(params![endpoint, now], |row| row.get(0))?;
     Ok((rows, later))
-}
-
-/// Açılışta bekleyen işi olan uç noktalar.
-pub fn waiting(db: &Connection) -> Result<Vec<(String, i64)>> {
-    let mut statement = db.prepare(
-        "SELECT p.id, (SELECT MIN(next_at) FROM deliveries d WHERE d.endpoint = p.id AND d.status = 'pending') AS next
-         FROM endpoints p WHERE next IS NOT NULL",
-    )?;
-    Ok(statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?)
 }
 
 /// Bir denemenin sonucu.
@@ -290,12 +280,14 @@ pub enum Verdict {
 }
 
 pub fn record(db: &Connection, delivery: i64, outcome: &Outcome, policy: &Policy, jitter: f64) -> Result<Verdict> {
-    let found: Option<(String, usize)> = db
-        .prepare_cached("UPDATE deliveries SET attempts = attempts + 1 WHERE id = ?1 RETURNING endpoint, attempts")?
-        .query_row([delivery], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as usize)))
+    let found: Option<(String, usize, String)> = db
+        .prepare_cached(
+            "UPDATE deliveries SET attempts = attempts + 1 WHERE id = ?1 RETURNING endpoint, attempts, status",
+        )?
+        .query_row([delivery], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as usize, row.get(2)?)))
         .optional()?;
     // Gönderilirken uç nokta silinmiş.
-    let Some((endpoint, attempts)) = found else { return Ok(Verdict::Failed) };
+    let Some((endpoint, attempts, status)) = found else { return Ok(Verdict::Failed) };
     db.prepare_cached(
         "INSERT INTO attempts (delivery, at, duration, status, error, response) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )?
@@ -307,6 +299,13 @@ pub fn record(db: &Connection, delivery: i64, outcome: &Outcome, policy: &Policy
         outcome.error,
         outcome.response
     ])?;
+
+    // Donup kalan sunucunun isteği dönene kadar teslimi devralan sunucu bitirmiş olabilir. Biten iş yeniden açılmaz.
+    match status.as_str() {
+        "delivered" => return Ok(Verdict::Delivered),
+        "failed" if !outcome.delivered() => return Ok(Verdict::Failed),
+        _ => {}
+    }
 
     let finished = outcome.at + outcome.duration.as_millis() as i64;
     let verdict = if outcome.delivered() {
@@ -522,6 +521,8 @@ mod tests {
         let events = events.iter().map(|e| e.to_string()).collect();
         let new = NewEndpoint { id: id.into(), url: "u".into(), description: "".into(), events, secret: vec![1] };
         add_endpoint(db, &new, 0).unwrap();
+        db.execute_batch("INSERT OR IGNORE INTO servers VALUES ('s', 's', 0, 0)").unwrap();
+        share::keep(db, id, "s").unwrap();
     }
 
     fn policy() -> Policy {
@@ -551,10 +552,20 @@ mod tests {
         assert_eq!(record(&db, id, &answer(5_000, 302), &policy(), 1.1).unwrap(), Verdict::Again(71_000));
         assert_eq!(record(&db, id, &answer(71_000, 500), &policy(), 1.0).unwrap(), Verdict::Failed);
         assert_eq!(delivery(&db, id).unwrap().history.len(), 3);
-        assert!(due(&db, "a", HOUR, 10).unwrap().0.is_empty());
+        assert!(due(&db, "s", "a", HOUR, 10).unwrap().0.is_empty());
 
         assert_eq!(retry_failed(&db, "a", 80_000).unwrap(), 1);
         assert_eq!(record(&db, id, &answer(80_000, 204), &policy(), 1.0).unwrap(), Verdict::Delivered);
+    }
+
+    #[test]
+    fn gec_gelen_sonuc_biten_teslimi_yeniden_acmaz() {
+        let (db, id) = setup();
+        assert_eq!(record(&db, id, &answer(0, 200), &policy(), 1.0).unwrap(), Verdict::Delivered);
+        assert_eq!(record(&db, id, &answer(1, 500), &policy(), 1.0).unwrap(), Verdict::Delivered);
+        let detail = delivery(&db, id).unwrap();
+        assert_eq!((detail.delivery.status.as_str(), detail.history.len()), ("delivered", 2));
+        assert!(due(&db, "baska", "a", HOUR, 10).unwrap().0.is_empty());
     }
 
     #[test]
@@ -603,8 +614,8 @@ mod tests {
     fn eski_anahtar_suresi_dolunca_kullanilmaz() {
         let (db, _) = setup();
         rotate_secret(&db, "a", &[2], 100).unwrap();
-        assert_eq!(due(&db, "a", 99, 1).unwrap().0[0].secrets, [vec![2], vec![1]]);
-        assert_eq!(due(&db, "a", 100, 1).unwrap().0[0].secrets, [vec![2]]);
+        assert_eq!(due(&db, "s", "a", 99, 1).unwrap().0[0].secrets, [vec![2], vec![1]]);
+        assert_eq!(due(&db, "s", "a", 100, 1).unwrap().0[0].secrets, [vec![2]]);
     }
 
     #[test]

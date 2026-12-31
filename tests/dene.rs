@@ -56,5 +56,5 @@ async fn deneme_modu_ornek_teslimlerle_acilir() {
 fn anahtarsiz_baslamaz() {
     let output = Command::new(env!("CARGO_BIN_EXE_kanca")).env_remove("KANCA_TOKEN").output().unwrap();
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("--token"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("KANCA_TOKEN"));
 }

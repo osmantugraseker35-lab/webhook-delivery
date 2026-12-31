@@ -17,8 +17,8 @@ struct Options {
     /// Veritabanı dosyası, yoksa oluşturulur
     #[arg(long, env = "KANCA_DB", default_value = "kanca.db")]
     db: PathBuf,
-    /// API erişim anahtarı, en az 16 karakter
-    #[arg(long, env = "KANCA_TOKEN", hide_env_values = true, required_unless_present = "dene")]
+    /// Her yetkiye sahip kurulum anahtarı, en az 16 karakter. Yönetici ekledikten sonra verilmeyebilir
+    #[arg(long, env = "KANCA_TOKEN", hide_env_values = true)]
     token: Option<String>,
     /// Kurmadan dene: geçici veritabanı, hazır alıcılar ve örnek olaylarla açılır, kapanınca silinir
     #[arg(long, conflicts_with_all = ["db", "token"])]
@@ -51,6 +51,9 @@ struct Options {
     /// İmza anahtarı değişince eskisi bu süre daha geçerli kalır
     #[arg(long, env = "KANCA_SECRET_OVERLAP", value_parser = parse_duration, default_value = "24h")]
     secret_overlap: Duration,
+    /// Aynı veritabanındaki sunuculardan biri bu kadar süre ses vermezse işlerini ötekiler alır
+    #[arg(long, env = "KANCA_TAKEOVER", value_parser = parse_duration, default_value = "10s")]
+    takeover: Duration,
 }
 
 #[tokio::main]
@@ -74,9 +77,12 @@ async fn run(mut options: Options) -> kanca::Result<()> {
         options.retries = [3, 5, 10, 20].map(Duration::from_secs).into();
         options.allow_private = true;
     }
-    let token = options.token.unwrap_or_default();
-    if token.len() < 16 {
+    let token = options.token.filter(|token| !token.is_empty());
+    if token.as_ref().is_some_and(|token| token.len() < 16) {
         return Err(kanca::Error::Invalid("Erişim anahtarı en az 16 karakter olmalı.".into()));
+    }
+    if options.takeover < Duration::from_secs(1) {
+        return Err(kanca::Error::Invalid("--takeover en az 1s olmalı.".into()));
     }
     if options.allow_private && !options.dene {
         tracing::warn!("iç ağ adreslerine gönderim açık, bunu canlı ortamda kullanma");
@@ -94,10 +100,11 @@ async fn run(mut options: Options) -> kanca::Result<()> {
         disable_after: options.disable_after,
         retention: options.retention,
         secret_overlap: options.secret_overlap,
+        takeover: options.takeover,
     };
     let server = kanca::start(config, listener).await?;
     tracing::info!("http://{address} dinleniyor");
-    if options.dene {
+    if let Some(token) = token.filter(|_| options.dene) {
         let server = format!("http://{address}");
         kanca::demo::fill(&server, &token).await?;
         let panel = format!("{server}/#anahtar={token}");

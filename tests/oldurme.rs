@@ -1,5 +1,7 @@
 //! Sunucu süreci yük altındayken defalarca zorla öldürülür. "Kabul edildi" cevabı
 //! verilmiş her olayın alıcıya en az bir kez ulaşması gerekir.
+//!
+//! İkinci testte aynı veritabanını iki süreç paylaşır ve sırayla ikisinden biri ölür.
 
 mod common;
 
@@ -35,8 +37,13 @@ impl Drop for Process {
 }
 
 fn launch(db: &Path, address: &str) -> Process {
+    launch_with(db, address, &[])
+}
+
+fn launch_with(db: &Path, address: &str, more: &[&str]) -> Process {
     let child = Command::new(env!("CARGO_BIN_EXE_kanca"))
         .args(["--addr", address, "--token", TOKEN, "--allow-private", "--retries", "50ms,50ms,50ms,50ms,50ms,50ms"])
+        .args(more)
         .arg("--db")
         .arg(db)
         .stderr(Stdio::null())
@@ -117,4 +124,75 @@ async fn kabul_edilen_hicbir_olay_kaybolmaz() {
     let check: String =
         rusqlite::Connection::open(&db).unwrap().query_row("PRAGMA integrity_check", [], |row| row.get(0)).unwrap();
     assert_eq!(check, "ok");
+}
+
+/// Biri ölüyken öteki kabul etmeyi sürdürür, ölenin uç noktalarını da devralır.
+#[tokio::test(flavor = "multi_thread")]
+async fn iki_surecten_biri_olunce_oteki_surdurur() {
+    const ENDPOINTS: usize = 6;
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("kanca.db");
+    let receiver = Receiver::start().await;
+    let addresses = [free_address(), free_address()];
+    let apis = addresses.each_ref().map(|address| Api::new(format!("http://{address}")));
+    let open = |i: usize| launch_with(&db, &addresses[i], &["--takeover", "1s"]);
+    let mut processes = [open(0), open(1)];
+    for api in &apis {
+        wait_ready(api).await;
+    }
+    for i in 0..ENDPOINTS {
+        apis[0].endpoint(&receiver.at(&format!("ok/{i}")), &[]).await;
+    }
+
+    let accepted = Arc::new(Mutex::new(HashSet::new()));
+    let publishers: Vec<_> = (0..4)
+        .map(|n| {
+            let (apis, accepted) = (apis.clone(), accepted.clone());
+            tokio::spawn(async move {
+                let mut turn: usize = n;
+                loop {
+                    let body = json!({ "type": "yuk", "data": turn }).to_string();
+                    // Ölü sunucuya denk gelen, yük dengeleyicinin yapacağı gibi ötekine geçer.
+                    match apis[turn % 2].request(Method::POST, "/v1/events").body(body).send().await {
+                        Ok(response) => {
+                            if let Ok(answer) = response.json::<Value>().await {
+                                accepted.lock().unwrap().insert(answer["id"].as_str().unwrap().to_string());
+                            }
+                            sleep(Duration::from_millis(2)).await;
+                        }
+                        Err(_) => turn += 1,
+                    }
+                    turn += 2 * usize::from(turn.is_multiple_of(7)) + usize::from(turn.is_multiple_of(5));
+                }
+            })
+        })
+        .collect();
+
+    for round in 0..4 {
+        sleep(Duration::from_millis(500)).await;
+        processes[round % 2].kill();
+        let before = accepted.lock().unwrap().len();
+        // Ölü sayılması 1 sn sürer, uç noktaların hepsi kalan sunucuya geçmeli.
+        let left = &apis[(round + 1) % 2];
+        wait_until("kalan sunucu hepsini aldı", async || {
+            let servers = left.get("/v1/servers").await;
+            let servers = servers["data"].as_array().unwrap();
+            servers.len() == 1 && servers[0]["endpoints"] == ENDPOINTS
+        })
+        .await;
+        assert!(accepted.lock().unwrap().len() > before, "tek sunucu kalınca kabul durdu");
+        processes[round % 2] = open(round % 2);
+        wait_ready(&apis[round % 2]).await;
+    }
+    publishers.iter().for_each(|task| task.abort());
+    let accepted = accepted.lock().unwrap().clone();
+    let missing = |i: usize| {
+        let requests = receiver.requests(&format!("ok/{i}"));
+        let seen: HashSet<&str> = requests.iter().map(|r| r.header("webhook-id")).collect();
+        accepted.iter().filter(|id| !seen.contains(id.as_str())).count()
+    };
+    wait_until("hepsi ulaştı", async || (0..ENDPOINTS).all(|i| missing(i) == 0)).await;
+    let total: usize = (0..ENDPOINTS).map(|i| receiver.requests(&format!("ok/{i}")).len()).sum();
+    println!("4 öldürme, {} kabul edilen olay, {} fazladan istek", accepted.len(), total - accepted.len() * ENDPOINTS);
+    assert!(accepted.len() > 100, "yük oluşmadı");
 }

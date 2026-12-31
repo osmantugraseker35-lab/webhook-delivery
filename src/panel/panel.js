@@ -8,6 +8,40 @@ const DURUM = {
   failed: ["Başarısız", "kotu"],
 };
 
+const YETKI = {
+  admin: ["Yönetici", "Her şeyi yapar, kullanıcıları yönetir"],
+  editor: ["Düzenleyen", "Uç noktaları yönetir, olay gönderir"],
+  publisher: ["Uygulama", "Yalnızca olay gönderir"],
+  viewer: ["İzleyen", "Yalnızca bakar, imza anahtarlarını göremez"],
+};
+const BOLUMLER = {
+  admin: ["#/", "#/teslimler", "#/gonder", "#/yonetim"],
+  editor: ["#/", "#/teslimler", "#/gonder"],
+  publisher: ["#/gonder"],
+  viewer: ["#/", "#/teslimler"],
+};
+const YAPTI = {
+  "endpoint.add": "uç nokta ekledi",
+  "endpoint.change": "uç noktayı değiştirdi",
+  "endpoint.enable": "uç noktayı açtı",
+  "endpoint.disable": "uç noktayı kapattı",
+  "endpoint.delete": "uç noktayı sildi",
+  "endpoint.secret": "imza anahtarına baktı",
+  "endpoint.rotate": "imza anahtarını değiştirdi",
+  "endpoint.retry": "başarısız teslimleri yeniden gönderdi",
+  "delivery.retry": "teslimi yeniden gönderdi",
+  "user.add": "kullanıcı ekledi",
+  "user.change": "kullanıcıyı değiştirdi",
+  "user.enable": "kullanıcıyı açtı",
+  "user.disable": "kullanıcıyı kapattı",
+  "user.rotate": "erişim anahtarını yeniledi",
+  "user.delete": "kullanıcıyı sildi",
+};
+
+/** Giren kullanıcı. Sunucu her istekte yeniden denetler, burası yalnızca düğmeleri saklar. */
+let ben = null;
+const duzenler = () => ben.role === "admin" || ben.role === "editor";
+
 const ana = document.getElementById("ana");
 const ust = document.getElementById("ust");
 const uyari = document.getElementById("uyari");
@@ -39,7 +73,7 @@ async function istek(yol, yontem = "GET", govde) {
   }
   const veri = cevap.status === 204 ? null : await cevap.json().catch(() => null);
   if (cevap.status === 401) {
-    sessionStorage.removeItem("anahtar");
+    cikis();
     ciz();
     throw new Hata(veri.error);
   }
@@ -85,6 +119,11 @@ function nezamandir(iso) {
 
 // Giriş
 
+function cikis() {
+  sessionStorage.removeItem("anahtar");
+  ben = null;
+}
+
 function girisSayfasi() {
   const kutu = h("input", { type: "password", autocomplete: "current-password", required: true });
   const form = h("form", {
@@ -92,14 +131,14 @@ function girisSayfasi() {
       olay.preventDefault();
       sessionStorage.setItem("anahtar", kutu.value);
       try {
-        await istek("/endpoints");
+        await istek("/me");
         uyar();
-        ciz();
+        await ciz();
       } catch (hata) {
         uyar(hata.message);
       }
     },
-  }, h("label", {}, "Erişim anahtarı", kutu, h("small", {}, "Sunucuyu başlatırken verdiğin KANCA_TOKEN değeri.")),
+  }, h("label", {}, "Erişim anahtarı", kutu, h("small", {}, "Yöneticinin sana verdiği anahtar ya da sunucunun KANCA_TOKEN değeri.")),
   h("div", {}, h("button", { class: "ana" }, "Gir")));
   ana.replaceChildren(h("div", { class: "giris" }, h("h1", {}, "kanca"), form));
   kutu.focus();
@@ -128,7 +167,7 @@ function noktaSatiri(nokta, yeni) {
     h("div", { class: "ust" },
       h("a", { class: "adres", href: `#/teslimler?endpoint=${nokta.id}` }, nokta.url), durumYazisi(nokta)),
     h("p", { class: "soluk" }, [nokta.description, olaylar, bekleyen].filter(Boolean).join(" · ")),
-    h("div", { class: "dugmeler" },
+    ...(duzenler() ? [h("div", { class: "dugmeler" },
       nokta.enabled ? dugme("Deneme gönder", async () => {
         await istek(`${yol}/test`, "POST");
         location.hash = `#/teslimler?endpoint=${nokta.id}`;
@@ -159,7 +198,7 @@ function noktaSatiri(nokta, yeni) {
         await istek(yol, "DELETE");
         await noktalarSayfasi();
       }, "kotu")),
-    anahtar));
+    anahtar)] : []));
 }
 
 /** Yeni uç nokta için boş, düzenlerken dolu gelir. */
@@ -205,9 +244,9 @@ async function noktalarSayfasi(yeni) {
     },
   }, "Uç nokta ekle");
   ana.replaceChildren(
-    h("div", { class: "baslik" }, h("h1", {}, "Uç noktalar"), ac),
+    h("div", { class: "baslik" }, h("h1", {}, "Uç noktalar"), duzenler() ? ac : null),
     form,
-    ...(data.length ? data.map((n) => noktaSatiri(n, n.id === yeni?.id ? yeni : null)) : [h("p", { class: "soluk" }, "Henüz uç nokta yok. Olayların gönderileceği ilk adresi ekle.")]),
+    ...(data.length ? data.map((n) => noktaSatiri(n, n.id === yeni?.id ? yeni : null)) : [h("p", { class: "soluk" }, duzenler() ? "Henüz uç nokta yok. Olayların gönderileceği ilk adresi ekle." : "Henüz uç nokta yok.")]),
   );
 }
 
@@ -292,10 +331,10 @@ async function teslimSayfasi(id) {
   const [yazi, sinif] = DURUM[teslim.status];
   ana.replaceChildren(
     h("div", { class: "baslik" }, h("h1", {}, teslim.event_type),
-      dugme("Yeniden gönder", async () => {
+      duzenler() ? dugme("Yeniden gönder", async () => {
         await istek(`/deliveries/${id}/retry`, "POST");
         await teslimSayfasi(id);
-      }, "ana")),
+      }, "ana") : null),
     h("dl", {},
       h("dt", {}, "Durum"), h("dd", { class: sinif }, yazi),
       h("dt", {}, "Adres"), h("dd", {}, h("a", { href: `#/teslimler?endpoint=${teslim.endpoint_id}` }, teslim.url)),
@@ -342,14 +381,16 @@ function gonderSayfasi() {
         sessionStorage.setItem("veri", veri.value);
         uyar();
         sonuc.replaceChildren(...(deliveries
-          ? [`${deliveries} uç noktaya gönderiliyor. `, h("a", { href: "#/teslimler" }, "Teslimlere bak")]
+          ? [`${deliveries} uç noktaya gönderiliyor. `, ben.role === "publisher" ? "" : h("a", { href: "#/teslimler" }, "Teslimlere bak")]
           : ["Kabul edildi ama bu türü bekleyen açık bir uç nokta yok."]));
       } catch (hata) {
         uyar(hata.message);
       }
     },
   },
-  h("label", {}, "Olay türü", tur, h("small", {}, "Noktayla ayrılır. siparis.* bekleyen uç noktalara siparis.odendi de gider.")),
+  h("label", {}, "Olay türü", tur, h("small", {}, ben.events.length
+    ? `Bu anahtarla şunlar gönderilebilir: ${ben.events.join(", ")}`
+    : "Noktayla ayrılır. siparis.* bekleyen uç noktalara siparis.odendi de gider.")),
   h("label", {}, "Veri (JSON)", veri),
   h("div", { class: "dugmeler" },
     h("button", { class: "ana" }, "Gönder"),
@@ -363,6 +404,118 @@ function gonderSayfasi() {
   ana.replaceChildren(h("div", { class: "baslik" }, h("h1", {}, "Olay gönder")), form);
 }
 
+// Yönetim
+
+/** Yeni kullanıcı için boş, düzenlerken dolu gelir. */
+function kullaniciFormu(kisi, bitince) {
+  const ad = h("input", { required: true, maxlength: "60", value: kisi?.name, placeholder: "Ayşe ya da mağaza uygulaması" });
+  const yetki = h("select", { onchange: () => sigdir() },
+    Object.entries(YETKI).map(([k, [adi, ne]]) => h("option", { value: k, selected: k === (kisi?.role ?? "publisher") }, `${adi}: ${ne}`)));
+  const olaylar = h("input", { placeholder: "siparis.*", value: kisi?.events.join(", ") });
+  const olayKutusu = h("label", {}, "Gönderebileceği olay türleri", olaylar, h("small", {}, "Virgülle ayır. Boş bırakırsan hepsini gönderebilir."));
+  const sigdir = () => (olayKutusu.hidden = yetki.value === "viewer");
+  sigdir();
+  return h("form", {
+    class: "ekle",
+    hidden: true,
+    async onsubmit(olay) {
+      olay.preventDefault();
+      const alanlar = { name: ad.value, role: yetki.value, events: olaylar.value.split(",").map((o) => o.trim()).filter(Boolean) };
+      try {
+        const sonuc = await istek(kisi ? `/users/${kisi.id}` : "/users", kisi ? "PATCH" : "POST", alanlar);
+        uyar();
+        await bitince(kisi ? undefined : sonuc);
+      } catch (hata) {
+        uyar(hata.message);
+      }
+    },
+  }, h("label", {}, "Ad", ad), h("label", {}, "Yetki", yetki), olayKutusu, h("div", {}, h("button", { class: "ana" }, "Kaydet")));
+}
+
+function anahtarKutusu(anahtar) {
+  return h("div", {}, h("p", {}, "Erişim anahtarı yalnızca şimdi görünür, kopyalayıp sakla."),
+    h("code", { class: "anahtar" }, anahtar),
+    h("div", { class: "dugmeler" }, dugme("Kopyala", async (kendisi) => {
+      await navigator.clipboard.writeText(anahtar);
+      kendisi.textContent = "Kopyalandı";
+    })));
+}
+
+function kullaniciSatiri(kisi, yeni) {
+  const yol = `/users/${kisi.id}`;
+  const form = kullaniciFormu(kisi, yonetimSayfasi);
+  const kutu = h("div", {}, yeni ? anahtarKutusu(yeni.token) : null);
+  const bilgi = [YETKI[kisi.role][0], kisi.events.length ? kisi.events.join(", ") : null, `anahtarı …${kisi.token_ending}`];
+  return h("section", { class: "nokta" },
+    h("div", { class: "ust" }, h("strong", { class: "adres" }, kisi.name), kisi.enabled
+      ? h("span", { class: "soluk durum" }, ...(kisi.last_used_at ? ["Son kullanım ", zaman(kisi.last_used_at)] : ["Hiç kullanılmadı"]))
+      : h("span", { class: "kotu durum" }, "Kapalı")),
+    h("p", { class: "soluk" }, bilgi.filter(Boolean).join(" · ")),
+    h("div", { class: "dugmeler" },
+      dugme("Düzenle", async (kendisi) => {
+        form.hidden = !form.hidden;
+        kendisi.textContent = form.hidden ? "Düzenle" : "Vazgeç";
+        if (!form.hidden) form.querySelector("input").focus();
+      }),
+      dugme("Anahtarı yenile", async () => {
+        if (!confirm(`${kisi.name} için yeni anahtar üretilsin mi? Eskisi hemen geçersiz olur.`)) return;
+        kutu.replaceChildren(anahtarKutusu((await istek(`${yol}/token/rotate`, "POST")).token));
+      }),
+      dugme(kisi.enabled ? "Kapat" : "Aç", async () => {
+        await istek(yol, "PATCH", { enabled: !kisi.enabled });
+        await yonetimSayfasi();
+      }),
+      dugme("Sil", async () => {
+        if (!confirm(`${kisi.name} silinsin mi? Anahtarı hemen geçersiz olur.`)) return;
+        await istek(yol, "DELETE");
+        await yonetimSayfasi();
+      }, "kotu")),
+    form, kutu);
+}
+
+const kayitSatiri = (k) => h("tr", {},
+  h("td", { class: "soluk" }, zaman(k.at)),
+  h("td", {}, h("strong", {}, k.user), ` ${YAPTI[k.action] ?? k.action}`),
+  h("td", { class: "uzun" }, k.action.startsWith("delivery.") ? h("a", { href: `#/teslim/${k.target}` }, `Teslim ${k.target}`) : k.target));
+
+async function yonetimSayfasi(yeni) {
+  const [kisiler, sunucular, kayit] = await Promise.all([istek("/users"), istek("/servers"), istek("/log?limit=20")]);
+  const form = kullaniciFormu(null, yonetimSayfasi);
+  const ac = h("button", {
+    type: "button",
+    class: "ana",
+    onclick() {
+      form.hidden = !form.hidden;
+      ac.textContent = form.hidden ? "Kullanıcı ekle" : "Vazgeç";
+      if (!form.hidden) form.querySelector("input").focus();
+    },
+  }, "Kullanıcı ekle");
+  const govde = h("tbody", {}, kayit.data.map(kayitSatiri));
+  let imlec = kayit.next_before;
+  const daha = dugme("Daha eskileri göster", async () => {
+    const sayfa = await istek(`/log?limit=50&before=${imlec}`);
+    govde.append(...sayfa.data.map(kayitSatiri));
+    imlec = sayfa.next_before;
+    daha.hidden = imlec == null;
+  });
+  daha.hidden = imlec == null;
+  ana.replaceChildren(
+    h("div", { class: "baslik" }, h("h1", {}, "Kullanıcılar"), ac),
+    form,
+    ...(kisiler.data.length ? kisiler.data.map((k) => kullaniciSatiri(k, k.id === yeni?.id ? yeni : null))
+      : [h("p", { class: "soluk" }, "Henüz kullanıcı yok. Her uygulamaya ve kişiye ayrı anahtar verirsen birini kapatmak ötekileri etkilemez.")]),
+    h("h2", {}, "Sunucular"),
+    h("div", { class: "kaydir" }, h("table", {},
+      h("thead", {}, h("tr", {}, ["Sunucu", "Uç nokta", "Açıldığı zaman"].map((b) => h("th", { scope: "col", class: b === "Uç nokta" ? "sayi" : null }, b)))),
+      h("tbody", {}, sunucular.data.map((s) => h("tr", {},
+        h("td", {}, s.name, s.id === sunucular.this ? h("span", { class: "soluk" }, " (bu sayfayı açan)") : null),
+        h("td", { class: "sayi" }, String(s.endpoints)),
+        h("td", { class: "soluk" }, zaman(s.started_at))))))),
+    h("h2", {}, "Kim ne yaptı"),
+    kayit.data.length ? h("div", { class: "kaydir" }, h("table", {}, govde)) : h("p", { class: "soluk" }, "Henüz bir değişiklik yapılmadı."),
+    daha);
+}
+
 // Yönlendirme
 
 let sayac = 0;
@@ -371,23 +524,38 @@ let zamanlayici;
 async function ciz() {
   clearTimeout(zamanlayici);
   const benim = ++sayac;
-  const girili = sessionStorage.getItem("anahtar") != null;
-  ust.hidden = !girili;
-  if (!girili) return girisSayfasi();
+  if (sessionStorage.getItem("anahtar") == null) {
+    ust.hidden = true;
+    return girisSayfasi();
+  }
+  if (!ben) {
+    try {
+      ben = await istek("/me");
+    } catch (hata) {
+      if (sessionStorage.getItem("anahtar") == null) return;
+      uyar(hata.message);
+      return ana.replaceChildren(h("p", {}, "Sayfa yüklenemedi."), dugme("Yeniden dene", ciz));
+    }
+    if (benim !== sayac) return;
+  }
+  ust.hidden = false;
+  document.getElementById("kim").textContent = ben.name;
 
   const [yol, sorgu] = location.hash.replace(/^#/, "").split("?");
   const teslimler = yol.startsWith("/teslim");
-  const bolum = teslimler ? "#/teslimler" : yol === "/gonder" ? "#/gonder" : "#/";
+  const acik = BOLUMLER[ben.role];
+  const istenen = teslimler ? "#/teslimler" : yol === "/gonder" || yol === "/yonetim" ? `#${yol}` : "#/";
+  const bolum = acik.includes(istenen) ? istenen : acik[0];
   for (const bag of ust.querySelectorAll("nav a")) {
+    bag.hidden = !acik.includes(bag.getAttribute("href"));
     if (bag.getAttribute("href") === bolum) bag.setAttribute("aria-current", "page");
     else bag.removeAttribute("aria-current");
   }
   try {
     const kimlik = yol.match(/^\/teslim\/(\d+)$/)?.[1];
-    const yenile = kimlik ? await teslimSayfasi(kimlik)
-      : teslimler ? await teslimlerSayfasi(new URLSearchParams(sorgu))
-        : bolum === "#/gonder" ? gonderSayfasi()
-        : await noktalarSayfasi();
+    const yenile = bolum === "#/teslimler"
+      ? await (kimlik ? teslimSayfasi(kimlik) : teslimlerSayfasi(new URLSearchParams(sorgu)))
+      : await { "#/gonder": gonderSayfasi, "#/yonetim": yonetimSayfasi, "#/": noktalarSayfasi }[bolum]();
     uyar();
     if (yenile) tekrarla(benim, yenile);
   } catch (hata) {
@@ -411,7 +579,7 @@ function tekrarla(benim, yenile) {
 }
 
 document.getElementById("cik").addEventListener("click", () => {
-  sessionStorage.removeItem("anahtar");
+  cikis();
   uyar();
   ciz();
 });
@@ -419,6 +587,7 @@ document.getElementById("cik").addEventListener("click", () => {
 function baglantidanGir() {
   const anahtar = /^#anahtar=(.+)$/.exec(location.hash)?.[1];
   if (!anahtar) return;
+  ben = null;
   sessionStorage.setItem("anahtar", decodeURIComponent(anahtar));
   history.replaceState(null, "", "#/teslimler");
 }

@@ -106,11 +106,3 @@ async fn silinen_uc_noktanin_teslimleri_de_gider() {
     assert_eq!(server.api.get("/v1/deliveries").await["data"], json!([]));
     assert_eq!(server.api.get("/v1/endpoints").await["data"], json!([]));
 }
-
-#[tokio::test]
-async fn veritabani_ikinci_kez_acilmaz() {
-    let server = serve(|_| {}).await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let second = kanca::start(common::config(server.folder.path().join("kanca.db")), listener).await;
-    assert!(second.err().unwrap().to_string().contains("başka bir süreçte açık"));
-}

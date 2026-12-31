@@ -1,13 +1,13 @@
 //! Testlerin ortak parçaları: geçici bir sunucu ve davranışı ayarlanabilen bir alıcı.
 #![allow(dead_code)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Path as Route, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
@@ -22,7 +22,7 @@ pub const TOKEN: &str = "deneme-anahtari-1234";
 pub fn config(db: PathBuf) -> kanca::Config {
     kanca::Config {
         db,
-        token: TOKEN.into(),
+        token: Some(TOKEN.into()),
         retries: [30, 30, 30].map(Duration::from_millis).to_vec(),
         timeout: Duration::from_millis(400),
         per_endpoint: 4,
@@ -31,21 +31,29 @@ pub fn config(db: PathBuf) -> kanca::Config {
         disable_after: Duration::from_secs(3600),
         retention: Duration::from_secs(3600),
         secret_overlap: Duration::from_secs(3600),
+        takeover: Duration::from_secs(10),
     }
 }
 
+#[derive(Clone)]
 pub struct Api {
     pub base: String,
+    pub token: String,
     client: reqwest::Client,
 }
 
 impl Api {
     pub fn new(base: String) -> Api {
-        Api { base, client: reqwest::Client::new() }
+        Api { base, token: TOKEN.into(), client: reqwest::Client::new() }
+    }
+
+    /// Aynı sunucuya başka bir anahtarla bağlanır.
+    pub fn with_token(&self, token: &str) -> Api {
+        Api { token: token.into(), ..self.clone() }
     }
 
     pub fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
-        self.client.request(method, format!("{}{path}", self.base)).bearer_auth(TOKEN)
+        self.client.request(method, format!("{}{path}", self.base)).bearer_auth(&self.token)
     }
 
     pub async fn get(&self, path: &str) -> Value {
@@ -81,12 +89,17 @@ pub struct TestServer {
 
 pub async fn serve(change: impl FnOnce(&mut kanca::Config)) -> TestServer {
     let folder = tempfile::tempdir().unwrap();
-    let mut config = config(folder.path().join("kanca.db"));
+    let (api, server) = open(&folder.path().join("kanca.db"), change).await.unwrap();
+    TestServer { api, server, folder }
+}
+
+/// Var olan bir veritabanını açar. Birkaç kez çağrılırsa sunucular aynı dosyayı paylaşır.
+pub async fn open(db: &Path, change: impl FnOnce(&mut kanca::Config)) -> kanca::Result<(Api, kanca::Server)> {
+    let mut config = config(db.into());
     change(&mut config);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let server = kanca::start(config, listener).await.unwrap();
-    TestServer { api: Api::new(base), server, folder }
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    Ok((Api::new(base), kanca::start(config, listener).await?))
 }
 
 #[derive(Clone, Debug)]
@@ -136,7 +149,7 @@ impl Receiver {
 
 async fn receive(
     State(receiver): State<Receiver>,
-    Path(path): Path<String>,
+    Route(path): Route<String>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {

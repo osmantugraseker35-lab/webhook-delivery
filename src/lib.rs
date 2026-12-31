@@ -8,8 +8,10 @@ mod error;
 mod guard;
 mod metrics;
 mod sender;
+mod share;
 pub mod signature;
 mod store;
+mod users;
 pub mod util;
 
 use std::path::PathBuf;
@@ -28,7 +30,8 @@ const CLEANUP_BATCH: usize = 500;
 
 pub struct Config {
     pub db: PathBuf,
-    pub token: String,
+    /// Her yetkiye sahip kurulum anahtarı. En az bir yönetici varsa boş bırakılabilir.
+    pub token: Option<String>,
     pub retries: Vec<Duration>,
     pub timeout: Duration,
     pub per_endpoint: usize,
@@ -37,6 +40,8 @@ pub struct Config {
     pub disable_after: Duration,
     pub retention: Duration,
     pub secret_overlap: Duration,
+    /// Aynı veritabanındaki bir sunucu bu kadar süre haber vermezse işleri ötekilere geçer.
+    pub takeover: Duration,
 }
 
 pub struct Server {
@@ -58,7 +63,10 @@ impl Server {
 }
 
 pub async fn start(config: Config, listener: TcpListener) -> Result<Server> {
-    let db = db::Db::open(&config.db, store::SCHEMA)?;
+    let db = db::Db::open(&config.db, store::SCHEMA, share::CLEAR)?;
+    if config.token.is_none() && !db.read(users::has_admin).await? {
+        return Err(Error::Invalid("Yönetici yok. İlk açılışta KANCA_TOKEN ver, sonra panelden yönetici ekle.".into()));
+    }
     let metrics = Arc::new(metrics::Metrics::default());
     let (signals, inbox) = mpsc::unbounded_channel();
     let (stop, stopped) = watch::channel(false);
@@ -70,10 +78,18 @@ pub async fn start(config: Config, listener: TcpListener) -> Result<Server> {
         metrics: metrics.clone(),
         limits: dispatcher::Limits { per_endpoint: config.per_endpoint, total: config.in_flight },
         signals: signals.clone(),
+        me: share::Member {
+            id: util::new_id("srv"),
+            name: server_name(&listener)?,
+            started: util::now(),
+            takeover: config.takeover,
+        },
+        writes: db::Db::watch(&config.db)?,
     };
     let shared = api::Shared {
         db: db.clone(),
-        token: config.token,
+        door: users::Door::new(config.token.as_deref()),
+        server: dispatcher.me.id.clone(),
         allow_private: config.allow_private,
         secret_overlap: config.secret_overlap,
         metrics,
@@ -91,10 +107,20 @@ pub async fn start(config: Config, listener: TcpListener) -> Result<Server> {
     })
 }
 
+fn server_name(listener: &TcpListener) -> Result<String> {
+    let host = ["HOSTNAME", "COMPUTERNAME"].into_iter().find_map(|name| std::env::var(name).ok());
+    let address = listener.local_addr()?;
+    Ok(host.map_or_else(|| address.to_string(), |host| format!("{host}, {address}")))
+}
+
 async fn clean(db: db::Db, retention: Duration) {
     loop {
         let before = util::now() - retention.as_millis() as i64;
-        match db.write(move |db| store::delete_old(db, before, CLEANUP_BATCH)).await {
+        let cleaned = db.write(move |db| {
+            users::delete_old_log(db, before)?;
+            store::delete_old(db, before, CLEANUP_BATCH)
+        });
+        match cleaned.await {
             // Daha çok olabilir, beklemeden devam.
             Ok(CLEANUP_BATCH) => continue,
             Ok(_) => {}

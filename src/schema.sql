@@ -50,3 +50,40 @@ CREATE TABLE IF NOT EXISTS attempts (
     response TEXT
 ) STRICT;
 CREATE INDEX IF NOT EXISTS attempts_delivery ON attempts (delivery);
+
+-- Aynı dosyayı kullanan sunucular ve her uç noktanın o anki sahibi.
+CREATE TABLE IF NOT EXISTS servers (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    seen_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS leases (
+    endpoint TEXT PRIMARY KEY REFERENCES endpoints (id) ON DELETE CASCADE,
+    server TEXT NOT NULL REFERENCES servers (id) ON DELETE CASCADE
+) STRICT;
+CREATE INDEX IF NOT EXISTS leases_server ON leases (server);
+
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    role TEXT NOT NULL CHECK (role IN ('admin', 'editor', 'publisher', 'viewer')),
+    -- JSON dizisi. Boşsa her türü yayınlayabilir.
+    events TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    -- Anahtarın SHA-256 özeti. Anahtar rastgele üretildiği için yavaş özet gerekmez.
+    digest BLOB NOT NULL UNIQUE,
+    ending TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS log (
+    id INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    user TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS log_at ON log (at);

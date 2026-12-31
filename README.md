@@ -36,6 +36,34 @@ docker run -p 8080:8080 -v kanca:/data -e KANCA_TOKEN=en-az-16-karakterlik-anaht
 
 Panel `http://localhost:8080` adresinde açılır. Bütün ayarlar için `kanca --help`.
 
+## Kullanıcılar
+
+`KANCA_TOKEN` her şeyi yapabilen kurulum anahtarıdır. Panelin **Yönetim** sayfasından her kişiye ve uygulamaya ayrı anahtar verilir:
+
+| Yetki | Yapabildiği |
+| --- | --- |
+| Yönetici (`admin`) | Her şey, kullanıcılar dahil |
+| Düzenleyen (`editor`) | Uç noktaları yönetir, yeniden gönderir, olay yayınlar |
+| Uygulama (`publisher`) | Yalnızca olay yayınlar. İstenirse `siparis.*` gibi türlerle sınırlanır |
+| İzleyen (`viewer`) | Uç noktalara ve teslimlere bakar, imza anahtarlarını göremez |
+
+Anahtar bir kez gösterilir, veritabanında yalnızca SHA-256 özeti durur. Bir anahtar kapatılınca, yenilenince ya da silinince ötekiler etkilenmez. Yönetici ekledikten sonra sunucu `KANCA_TOKEN` verilmeden de açılır, bu durumda son yönetici silinemez. Uç noktalarda ve kullanıcılarda kimin ne değiştirdiği, imza anahtarına kimin baktığı aynı sayfada yazar.
+
+## Birden çok sunucu
+
+Aynı makinede istediğin kadar kanca aynı veritabanını açabilir:
+
+```sh
+kanca --db /srv/kanca.db --addr 127.0.0.1:8081 &
+kanca --db /srv/kanca.db --addr 127.0.0.1:8082 &
+```
+
+Önlerine koyacağın ters vekil istekleri ikisine dağıtsın. Olay hangisine gelirse gelsin kabul edilir. Uç noktalar sunucular arasında paylaşılır, her birine yalnızca o anki sahibi gönderir; böylece aynı istek iki kez çıkmaz, uç nokta başına istek sınırı da toplamda geçerlidir.
+
+Kapatılan sunucu elindekileri hemen devreder, sürüm yükseltirken sırayla yeniden başlatmak yeter. Ölen ya da donan sunucunun uç noktalarını kalanlar 10 saniye sonra alır (`--takeover`).
+
+Bunun koruduğu şey süreçtir, makine değil. Makine ya da diski giderse ikisi de durur. Dosya ağ diskinde olamaz, SQLite'ın WAL kipi ortak bellek ister.
+
 ## Kullanım
 
 Alıcıyı ekle. Cevaptaki `secret`, alıcının imzayı doğrulayacağı anahtardır.
@@ -67,7 +95,13 @@ curl localhost:8080/v1/events -H "Authorization: Bearer $KANCA_TOKEN" \
 | `GET /v1/deliveries` | Teslimler. Süzgeçler: `endpoint`, `status`, `event`, `before`, `limit` |
 | `GET /v1/deliveries/{id}` | Gövde ve deneme geçmişi |
 | `POST /v1/deliveries/{id}/retry` | Yeniden gönder |
-| `GET /metrics` | Prometheus ölçümleri |
+| `GET /v1/me` | Anahtarın sahibi ve yetkisi |
+| `GET, POST /v1/users` | Kullanıcıları listele, ekle: `{"name": "mağaza", "role": "publisher", "events": ["siparis.*"]}` |
+| `GET, PATCH, DELETE /v1/users/{id}` | Göster, değiştir (`enabled` ile kapat), sil |
+| `POST /v1/users/{id}/token/rotate` | Anahtarı yenile, eskisi hemen geçersiz olur |
+| `GET /v1/log` | Kim ne yaptı. Süzgeçler: `before`, `limit` |
+| `GET /v1/servers` | Çalışan sunucular ve baktıkları uç nokta sayısı |
+| `GET /metrics` | Prometheus ölçümleri, her sunucununki ayrı |
 
 ## Alıcı tarafı
 
@@ -118,17 +152,21 @@ Dağıtıcı bellekte yalnızca her uç noktanın bir sonraki teslim zamanını 
 cargo test
 ```
 
-[tests/oldurme.rs](tests/oldurme.rs) sunucuyu ayrı bir süreç olarak açar, sekiz istemci olay yayınlarken 12 kez zorla öldürüp yeniden başlatır ve kabul edilmiş her olayın alıcıya ulaştığını denetler. Bu test iki gerçek hata buldu: istemci bağlantıyı koparınca yazılmış olayın dağıtıcıya haber verilmemesi ve sıra doluyken okunan bir teslimin atlanması. İkisinin de ayrı testi var.
+[tests/oldurme.rs](tests/oldurme.rs) sunucuyu ayrı bir süreç olarak açar, sekiz istemci olay yayınlarken 12 kez zorla öldürüp yeniden başlatır ve kabul edilmiş her olayın alıcıya ulaştığını denetler. Bu test iki gerçek hata buldu: istemci bağlantıyı koparınca yazılmış olayın dağıtıcıya haber verilmemesi ve sıra doluyken okunan bir teslimin atlanması. İkisinin de ayrı testi var. İkinci bir testte aynı veritabanını paylaşan iki süreçten biri sırayla öldürülür, öteki kabul etmeyi sürdürüp ölenin uç noktalarını almalıdır.
+
+[tests/ortak.rs](tests/ortak.rs) yük altında sunucu ekleyip çıkarır. Hiçbiri çökmediği için her olay her alıcıya tam bir kez gitmek zorundadır.
 
 ## Sınırlar
 
-Tek süreçtir, aynı veritabanını iki sunucu açamaz (ikincisi başlamayı reddeder). Olay gövdesi en çok 256 KB. TLS'i kendisi sonlandırmaz, dışarı açacaksan önüne bir ters vekil koy. Tek erişim anahtarı vardır, kullanıcı ve yetki ayrımı yok.
+Sunucular aynı makinede olmak zorunda, makineler arası çoğaltma yok. Olay gövdesi en çok 256 KB. TLS'i kendisi sonlandırmaz, dışarı açacaksan önüne bir ters vekil koy. Kullanıcı uç noktaların hepsini görür, uç nokta başına yetki verilemez. 0.2 ve öncesi aynı veritabanını yeni sürümle birlikte açamaz, yükseltirken önce eskisini kapat.
 
 ## English
 
 A self-contained webhook delivery server: persist an event once, and kanca signs it ([Standard Webhooks](https://www.standardwebhooks.com/)), fans it out to matching endpoints, retries with backoff, disables dead endpoints and keeps a full attempt history. One Rust binary with embedded SQLite and a small web panel, no external queue.
 
 Try it without any setup: download a [release](https://github.com/osmantugraseker35-lab/kanca/releases/latest) and run `kanca --dene`. It opens a panel with sample receivers (one healthy, one flaky, one slow, one broken) and throws everything away on exit.
+
+Every person and application gets its own key with a role (admin, editor, publisher, viewer), keys can be limited to certain event types, and changes are logged with who made them. Several server processes on the same machine can share one database: each endpoint is leased to one of them, so nothing is sent twice when servers join or leave, and the rest take over within seconds when one dies.
 
 An event is acknowledged only after it is fsynced. Concurrent writes share one fsync (group commit), which takes throughput from about 350 events/s with a single client to about 12,000 events/s with 256 clients on a desktop i5. A test repeatedly kills the server process under load and checks that every acknowledged event still reaches the receiver.
 
