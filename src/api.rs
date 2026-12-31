@@ -75,6 +75,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
     Router::new()
         .route("/", get(panel))
         .route("/panel.js", get(async || asset("text/javascript; charset=utf-8", include_str!("panel/panel.js"))))
+        .route("/dil.js", get(async || asset("text/javascript; charset=utf-8", include_str!("panel/dil.js"))))
         .route("/tema.js", get(async || asset("text/javascript; charset=utf-8", include_str!("panel/tema.js"))))
         .route("/panel.css", get(async || asset("text/css; charset=utf-8", include_str!("panel/panel.css"))))
         .route("/healthz", get(health))

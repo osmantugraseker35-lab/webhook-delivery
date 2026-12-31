@@ -1,29 +1,30 @@
 <!doctype html>
-<html lang="tr">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Webhook Delivery</title>
 <link rel="icon" href="data:,">
+<script src="/dil.js"></script>
 <script src="/tema.js"></script>
 <link rel="stylesheet" href="/panel.css">
 <script src="/panel.js" defer></script>
 </head>
 <body>
 <header id="ust" hidden>
-  <a class="ad" href="#/">kanca</a>
-  <nav aria-label="Bölümler">
-    <a href="#/">Uç noktalar</a>
-    <a href="#/teslimler">Teslimler</a>
-    <a href="#/gonder">Olay gönder</a>
-    <a href="#/yonetim">Yönetim</a>
+  <a class="ad" href="#/" data-t>kanca</a>
+  <nav aria-label="Bölümler" data-t-aria>
+    <a href="#/" data-t>Uç noktalar</a>
+    <a href="#/teslimler" data-t>Teslimler</a>
+    <a href="#/gonder" data-t>Olay gönder</a>
+    <a href="#/yonetim" data-t>Yönetim</a>
   </nav>
   <span id="kim" class="soluk"></span>
-  <button id="cik" type="button" class="yazi">Çık</button>
+  <button id="cik" type="button" class="yazi" data-t>Çık</button>
 </header>
 <p id="uyari" role="alert" hidden></p>
 <main id="ana" tabindex="-1"></main>
-<noscript>Bu panel JavaScript ile çalışır.</noscript>
+<noscript>This panel needs JavaScript. Bu panel JavaScript ile çalışır.</noscript>
 </body>
 </html>

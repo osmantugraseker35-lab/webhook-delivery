@@ -11,8 +11,10 @@ use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForS
 use crate::net::wide;
 
 const OWNER_URL: &str = "https://github.com/osmantugraseker35-lab";
-/// Sürümde `kanca.exe` komut satırı zip'inde durduğu için pencereli olanın adı ayrı.
-const SUFFIX: &str = "-masaustu.exe";
+/// Depo adı program adından ayrı.
+const REPO: &str = "webhook-delivery";
+/// Sürümdeki pencereli exe'nin adı; ikincisi 0.4.0'ınki.
+const FILES: [&str; 2] = ["webhook-delivery.exe", "kanca-masaustu.exe"];
 
 pub type Fetch<'a> = dyn FnMut(&str, &mut dyn Write) -> io::Result<()> + 'a;
 
@@ -39,14 +41,14 @@ fn base() -> String {
     }
 }
 
-pub fn parse(json: &[u8], name: &str) -> io::Result<Release> {
+pub fn parse(json: &[u8]) -> io::Result<Release> {
     let bad = || io::Error::other("surum.json okunamadı");
     let value: serde_json::Value = serde_json::from_slice(json).map_err(|_| bad())?;
     let text = |key: &str| value[key].as_str().map(str::to_owned).ok_or_else(bad);
     let size = value["boyut"].as_u64().ok_or_else(bad)?;
     let release = Release { version: text("surum")?, file: text("dosya")?, size, sha256: text("sha256")? };
     let hex = release.sha256.len() == 64 && release.sha256.bytes().all(|b| b.is_ascii_hexdigit());
-    if release.file != format!("{name}{SUFFIX}") || numbers(&release.version).is_none() || !hex {
+    if !FILES.contains(&release.file.as_str()) || numbers(&release.version).is_none() || !hex {
         return Err(bad());
     }
     Ok(release)
@@ -191,13 +193,13 @@ pub fn install(
 pub fn update(name: &str, exe: &Path, current: &str, fetch: &mut Fetch, starts: &dyn Fn(&Path) -> bool) -> io::Result<Outcome> {
     let Some(_lock) = Lock::take(name) else { return Ok(Outcome::Busy) };
     let mut json = Vec::new();
-    fetch(&format!("{}/{name}/releases/latest/download/surum.json", base()), &mut json)?;
-    let release = parse(&json, name)?;
+    fetch(&format!("{}/{REPO}/releases/latest/download/surum.json", base()), &mut json)?;
+    let release = parse(&json)?;
     // Öteki açık pencere dosyayı zaten değiştirmiş olabilir.
     if !newer(&release.version, current) || file_hash(exe).is_ok_and(|hash| hash.eq_ignore_ascii_case(&release.sha256)) {
         return Ok(Outcome::Current);
     }
-    install(name, exe, &release, fetch, starts, &mut |_| {})?;
+    install(REPO, exe, &release, fetch, starts, &mut |_| {})?;
     Ok(Outcome::Updated(release.version))
 }
 
@@ -251,15 +253,15 @@ mod tests {
         path
     }
 
-    fn manifest(name: &str, version: &str, body: &[u8]) -> Vec<u8> {
+    fn manifest(version: &str, body: &[u8]) -> Vec<u8> {
         let mut hash = Sha256::new();
         hash.update(body);
-        format!(r#"{{"surum":"{version}","dosya":"{name}-masaustu.exe","boyut":{},"sha256":"{}"}}"#, body.len(), hex(hash)).into_bytes()
+        format!(r#"{{"surum":"{version}","dosya":"webhook-delivery.exe","boyut":{},"sha256":"{}"}}"#, body.len(), hex(hash)).into_bytes()
     }
 
     fn run(name: &str, version: &str, sent: &[u8], starts: bool) -> (io::Result<Outcome>, PathBuf) {
         let exe = folder(name).join(format!("{name}.exe"));
-        let json = manifest(name, version, NEW);
+        let json = manifest(version, NEW);
         let mut fetch = |url: &str, sink: &mut dyn Write| sink.write_all(if url.ends_with("surum.json") { &json } else { sent });
         let result = update(name, &exe, "0.1.0", &mut fetch, &|_| starts);
         (result, exe)
@@ -319,7 +321,7 @@ mod tests {
         let exe = folder("yazilmaz").join("yazilmaz.exe");
         // İndirme yolunda klasör olunca dosya oluşturulamaz.
         fs::create_dir(with_suffix(&exe, ".yeni.exe")).unwrap();
-        let json = manifest("yazilmaz", "0.2.0", NEW);
+        let json = manifest("0.2.0", NEW);
         let mut fetch = |_: &str, sink: &mut dyn Write| sink.write_all(&json);
         assert!(update("yazilmaz", &exe, "0.1.0", &mut fetch, &|_| true).is_err());
         untouched(&exe);
@@ -329,7 +331,7 @@ mod tests {
     fn second_window_does_not_download_again() {
         let exe = folder("iki").join("iki.exe");
         fs::write(&exe, NEW).unwrap();
-        let json = manifest("iki", "0.2.0", NEW);
+        let json = manifest("0.2.0", NEW);
         let mut fetch = |url: &str, sink: &mut dyn Write| {
             assert!(url.ends_with("surum.json"), "dosya yeniden indirilmemeli");
             sink.write_all(&json)
@@ -346,8 +348,16 @@ mod tests {
 
     #[test]
     fn manifest_cannot_name_another_file() {
-        assert!(parse(&manifest("baska", "1.0.0", NEW), "kanca").is_err());
-        assert!(parse(br#"{"surum":"1.0.0","dosya":"kanca.exe","boyut":1,"sha256":"00"}"#, "kanca").is_err());
-        assert!(parse(br#"{"surum":"../x","dosya":"a.exe","boyut":1,"sha256":"00"}"#, "a").is_err());
+        let named = |file: &str| {
+            let hash = "0".repeat(64);
+            parse(format!(r#"{{"surum":"1.0.0","dosya":"{file}","boyut":1,"sha256":"{hash}"}}"#).as_bytes())
+        };
+        for file in FILES {
+            assert_eq!(named(file).unwrap().file, file);
+        }
+        for file in ["kanca.exe", "kanca-kanca-masaustu.exe", "webhook-delivery-masaustu.exe", "../webhook-delivery.exe", ""] {
+            assert!(named(file).is_err(), "{file}");
+        }
+        assert!(parse(br#"{"surum":"../x","dosya":"webhook-delivery.exe","boyut":1,"sha256":"00"}"#).is_err());
     }
 }

@@ -1,72 +1,18 @@
 "use strict";
-(() => {
-    const key = 'webhook-delivery:language';
-    const url = new URL(location.href);
-    const requested = url.searchParams.get('lang');
-    let saved;
-    try { saved = localStorage.getItem(key); } catch {}
-    const lang = (requested === 'en' || requested === 'tr' ? requested : saved) === 'tr' ? 'tr' : 'en';
-    document.documentElement.lang = lang;
-    const labels = {
-  "kanca": "Webhook Delivery",
-  "Uç noktalar": "Endpoints",
-  "Teslimler": "Deliveries",
-  "Olay gönder": "Send event",
-  "Yönetim": "Administration",
-  "Çık": "Sign out",
-  "Bu panel JavaScript ile çalışır.": "Enable JavaScript to use this panel.",
-  "Bölümler": "Sections"
-};
-    if (lang === 'en') {
-      const translate = value => {
-        const text = value.trim();
-        return Object.hasOwn(labels, text) ? value.replace(text, () => labels[text]) : value;
-      };
-      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-      while (walker.nextNode()) {
-        const node = walker.currentNode;
-        if (!node.parentElement.closest('script,style,pre,code,textarea,[contenteditable]')) node.data = translate(node.data);
-      }
-      for (const attr of ['aria-label','title','placeholder','data-koyu','data-acik']) {
-        for (const el of document.querySelectorAll('[' + attr + ']')) el.setAttribute(attr, translate(el.getAttribute(attr)));
-      }
-    }
-    const theme = document.querySelector('#tema, button.tema, #theme');
-    
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = false ? 'plain' : 'language-switch';
-    button.textContent = lang === 'en' ? 'Türkçe' : 'English';
-    button.lang = lang === 'en' ? 'tr' : 'en';
-    button.onclick = () => {
-      const next = button.lang;
-      try { localStorage.setItem(key, next); } catch {}
-      const current = new URL(location.href);
-      current.searchParams.set('lang', next);
-      location.assign(current.href);
-    };
-    const place = () => {
-      const anchor = document.querySelector('.giris .tema, #ust .tema');
-      if (anchor && anchor.previousElementSibling !== button) anchor.before(button);
-    };
-    new MutationObserver(place).observe(document.body, {childList: true, subtree: true});
-    place();
-  })();
-"use strict";
 
 const SAYFA = 50;
 const YENILEME_MS = 3000;
 const DURUM = {
-  pending: ["Bekliyor", "bekliyor"],
-  delivered: ["Teslim edildi", "iyi"],
-  failed: [(document.documentElement.lang === "en" ? "Failed" : "Başarısız"), "kotu"],
+  pending: [t("Bekliyor"), "bekliyor"],
+  delivered: [t("Teslim edildi"), "iyi"],
+  failed: [t("Başarısız"), "kotu"],
 };
 
 const YETKI = {
-  admin: [(document.documentElement.lang === "en" ? "Administrator" : "Yönetici"), "Her şeyi yapar, kullanıcıları yönetir"],
-  editor: [(document.documentElement.lang === "en" ? "Editor" : "Düzenleyen"), "Uç noktaları yönetir, olay gönderir"],
-  publisher: [(document.documentElement.lang === "en" ? "Application" : "Uygulama"), "Yalnızca olay gönderir"],
-  viewer: [(document.documentElement.lang === "en" ? "Viewer" : "İzleyen"), "Yalnızca bakar, imza anahtarlarını göremez"],
+  admin: [t("Yönetici"), t("Her şeyi yapar, kullanıcıları yönetir")],
+  editor: [t("Düzenleyen"), t("Uç noktaları yönetir, olay gönderir")],
+  publisher: [t("Uygulama"), t("Yalnızca olay gönderir")],
+  viewer: [t("İzleyen"), t("Yalnızca bakar, imza anahtarlarını göremez")],
 };
 const BOLUMLER = {
   admin: ["#/", "#/teslimler", "#/gonder", "#/yonetim"],
@@ -75,21 +21,21 @@ const BOLUMLER = {
   viewer: ["#/", "#/teslimler"],
 };
 const YAPTI = {
-  "endpoint.add": "uç nokta ekledi",
-  "endpoint.change": "uç noktayı değiştirdi",
-  "endpoint.enable": "uç noktayı açtı",
-  "endpoint.disable": "uç noktayı kapattı",
-  "endpoint.delete": "uç noktayı sildi",
-  "endpoint.secret": "imza anahtarına baktı",
-  "endpoint.rotate": "imza anahtarını değiştirdi",
-  "endpoint.retry": "başarısız teslimleri yeniden gönderdi",
-  "delivery.retry": "teslimi yeniden gönderdi",
-  "user.add": "kullanıcı ekledi",
-  "user.change": "kullanıcıyı değiştirdi",
-  "user.enable": "kullanıcıyı açtı",
-  "user.disable": "kullanıcıyı kapattı",
-  "user.rotate": "erişim anahtarını yeniledi",
-  "user.delete": "kullanıcıyı sildi",
+  "endpoint.add": t("uç nokta ekledi"),
+  "endpoint.change": t("uç noktayı değiştirdi"),
+  "endpoint.enable": t("uç noktayı açtı"),
+  "endpoint.disable": t("uç noktayı kapattı"),
+  "endpoint.delete": t("uç noktayı sildi"),
+  "endpoint.secret": t("imza anahtarına baktı"),
+  "endpoint.rotate": t("imza anahtarını değiştirdi"),
+  "endpoint.retry": t("başarısız teslimleri yeniden gönderdi"),
+  "delivery.retry": t("teslimi yeniden gönderdi"),
+  "user.add": t("kullanıcı ekledi"),
+  "user.change": t("kullanıcıyı değiştirdi"),
+  "user.enable": t("kullanıcıyı açtı"),
+  "user.disable": t("kullanıcıyı kapattı"),
+  "user.rotate": t("erişim anahtarını yeniledi"),
+  "user.delete": t("kullanıcıyı sildi"),
 };
 
 /** Giren kullanıcı. Sunucu her istekte yeniden denetler, burası yalnızca düğmeleri saklar. */
@@ -123,15 +69,15 @@ async function istek(yol, yontem = "GET", govde) {
       body: govde && JSON.stringify(govde),
     });
   } catch {
-    throw new Hata("Sunucuya ulaşılamıyor.");
+    throw new Hata(t("Sunucuya ulaşılamıyor."));
   }
   const veri = cevap.status === 204 ? null : await cevap.json().catch(() => null);
   if (cevap.status === 401) {
     cikis();
     ciz();
-    throw new Hata(veri.error);
+    throw new Hata(cevir(veri.error));
   }
-  if (!cevap.ok) throw new Hata(veri?.error ?? `Sunucu ${cevap.status} döndürdü.`);
+  if (!cevap.ok) throw new Hata(cevir(veri?.error) ?? t("Sunucu {0} döndürdü.", cevap.status));
   return veri;
 }
 
@@ -160,15 +106,15 @@ function dugme(metin, is, sinif) {
   }, metin);
 }
 
-const saat = new Intl.DateTimeFormat("tr", { dateStyle: "short", timeStyle: "medium", timeZone: "Europe/Istanbul" });
+const saat = new Intl.DateTimeFormat(dil, { dateStyle: "short", timeStyle: "medium", timeZone: "Europe/Istanbul" });
 const zaman = (iso) => h("time", { datetime: iso }, saat.format(new Date(iso)));
 
 function nezamandir(iso) {
   const dakika = Math.round((Date.now() - new Date(iso)) / 60_000);
-  if (dakika < 1) return "Az önce hata verdi";
-  if (dakika < 60) return `${dakika} dakikadır hata veriyor`;
+  if (dakika < 1) return t("Az önce hata verdi");
+  if (dakika < 60) return t("{0} dakikadır hata veriyor", dakika);
   const saatler = Math.round(dakika / 60);
-  return saatler < 48 ? `${saatler} saattir hata veriyor` : `${Math.round(saatler / 24)} gündür hata veriyor`;
+  return saatler < 48 ? t("{0} saattir hata veriyor", saatler) : t("{0} gündür hata veriyor", Math.round(saatler / 24));
 }
 
 // Giriş
@@ -192,18 +138,18 @@ function girisSayfasi() {
         uyar(hata.message);
       }
     },
-  }, h("label", {}, (document.documentElement.lang === "en" ? "Access key" : "Erişim anahtarı"), kutu, h("small", {}, (document.documentElement.lang === "en" ? "Use the key your administrator provided or the server’s KANCA_TOKEN value." : "Yöneticinin sana verdiği anahtar ya da sunucunun KANCA_TOKEN değeri."))),
-  h("div", {}, h("button", { class: "ana" }, (document.documentElement.lang === "en" ? "Sign in" : "Gir"))));
-  ana.replaceChildren(h("div", { class: "giris" }, h("h1", {}, "Webhook Delivery"), form, temaDugmesi()));
+  }, h("label", {}, t("Erişim anahtarı"), kutu, h("small", {}, t("Yöneticinin sana verdiği anahtar ya da sunucunun KANCA_TOKEN değeri."))),
+  h("div", {}, h("button", { class: "ana" }, t("Gir"))));
+  ana.replaceChildren(h("div", { class: "giris" }, h("h1", {}, t("kanca")), form, h("div", { class: "dugmeler" }, dilDugmesi(), temaDugmesi())));
   kutu.focus();
 }
 
 // Uç noktalar
 
 function durumYazisi(nokta) {
-  if (!nokta.enabled) return h("span", { class: "soluk durum" }, `Kapalı: ${nokta.disabled_reason ?? "elle kapatıldı"}`);
+  if (!nokta.enabled) return h("span", { class: "soluk durum" }, t("Kapalı: {0}", cevir(nokta.disabled_reason ?? "elle kapatıldı")));
   if (nokta.failing_since) return h("span", { class: "kotu durum" }, nezamandir(nokta.failing_since));
-  return h("span", { class: "iyi durum" }, "Çalışıyor");
+  return h("span", { class: "iyi durum" }, t("Çalışıyor"));
 }
 
 function noktaSatiri(nokta, yeni) {
@@ -214,41 +160,41 @@ function noktaSatiri(nokta, yeni) {
     anahtar.hidden = false;
   };
   if (yeni) goster(yeni.secret);
-  const olaylar = nokta.events.length ? nokta.events.join(", ") : "Bütün olaylar";
-  const bekleyen = nokta.pending ? `${nokta.pending} teslim bekliyor` : null;
+  const olaylar = nokta.events.length ? nokta.events.join(", ") : t("Bütün olaylar");
+  const bekleyen = nokta.pending ? t("Bekleyen teslim: {0}", nokta.pending) : null;
   const form = noktaFormu(nokta);
   return h("section", { class: "nokta" },
     h("div", { class: "ust" },
       h("a", { class: "adres", href: `#/teslimler?endpoint=${nokta.id}` }, nokta.url), durumYazisi(nokta)),
     h("p", { class: "soluk" }, [nokta.description, olaylar, bekleyen].filter(Boolean).join(" · ")),
     ...(duzenler() ? [h("div", { class: "dugmeler" },
-      nokta.enabled ? dugme("Deneme gönder", async () => {
+      nokta.enabled ? dugme(t("Deneme gönder"), async () => {
         await istek(`${yol}/test`, "POST");
         location.hash = `#/teslimler?endpoint=${nokta.id}`;
       }) : null,
-      dugme("Düzenle", async (kendisi) => {
+      dugme(t("Düzenle"), async (kendisi) => {
         form.hidden = !form.hidden;
-        kendisi.textContent = form.hidden ? "Düzenle" : (document.documentElement.lang === "en" ? "Cancel" : "Vazgeç");
+        kendisi.textContent = form.hidden ? t("Düzenle") : t("Vazgeç");
         if (!form.hidden) form.querySelector("input").focus();
       }),
-      dugme(nokta.enabled ? (document.documentElement.lang === "en" ? "Close" : "Kapat") : "Aç", async () => {
+      dugme(nokta.enabled ? t("Kapat") : t("Aç"), async () => {
         await istek(yol, "PATCH", { enabled: !nokta.enabled });
         await noktalarSayfasi();
       }),
-      dugme("Başarısızları yeniden gönder", async (kendisi) => {
+      dugme(t("Başarısızları yeniden gönder"), async (kendisi) => {
         const { retried } = await istek(`${yol}/retry`, "POST");
-        kendisi.textContent = retried ? `${retried} teslim sıraya kondu` : "Başarısız teslim yok";
+        kendisi.textContent = retried ? t("Sıraya konan teslim: {0}", retried) : t("Başarısız teslim yok");
       })),
     form,
-    h("details", { open: Boolean(yeni) }, h("summary", {}, "İmza anahtarı ve silme"), h("div", { class: "dugmeler" },
-      dugme("İmza anahtarını göster", async () => goster((await istek(`${yol}/secret`)).secret)),
-      dugme("Anahtarı değiştir", async () => {
-        if (!confirm("Yeni imza anahtarı üretilsin mi? Eskisi bir süre daha geçerli kalır.")) return;
+    h("details", { open: Boolean(yeni) }, h("summary", {}, t("İmza anahtarı ve silme")), h("div", { class: "dugmeler" },
+      dugme(t("İmza anahtarını göster"), async () => goster((await istek(`${yol}/secret`)).secret)),
+      dugme(t("Anahtarı değiştir"), async () => {
+        if (!confirm(t("Yeni imza anahtarı üretilsin mi? Eskisi bir süre daha geçerli kalır."))) return;
         const yeni = await istek(`${yol}/secret/rotate`, "POST");
-        goster(`${yeni.secret}\nEski anahtar ${saat.format(new Date(yeni.old_secret_valid_until))} tarihine kadar geçerli.`);
+        goster(`${yeni.secret}\n${t("Eski anahtar {0} tarihine kadar geçerli.", saat.format(new Date(yeni.old_secret_valid_until)))}`);
       }),
-      dugme((document.documentElement.lang === "en" ? "Delete" : "Sil"), async () => {
-        if (!confirm(`${nokta.url} ve bütün teslim geçmişi silinsin mi? Geri alınamaz.`)) return;
+      dugme(t("Sil"), async () => {
+        if (!confirm(t("{0} ve bütün teslim geçmişi silinsin mi? Geri alınamaz.", nokta.url))) return;
         await istek(yol, "DELETE");
         await noktalarSayfasi();
       }, "kotu")),
@@ -279,10 +225,10 @@ function noktaFormu(nokta) {
       }
     },
   },
-  h("label", {}, "Adres", adres),
-  h("label", {}, "Açıklama (isteğe bağlı)", aciklama),
-  h("label", {}, "Olay türleri", olaylar, h("small", {}, "Virgülle ayır. Boş bırakırsan bütün olaylar gönderilir.")),
-  h("div", {}, h("button", { class: "ana" }, (document.documentElement.lang === "en" ? "Save" : "Kaydet"))));
+  h("label", {}, t("Adres"), adres),
+  h("label", {}, t("Açıklama (isteğe bağlı)"), aciklama),
+  h("label", {}, t("Olay türleri"), olaylar, h("small", {}, t("Virgülle ayır. Boş bırakırsan bütün olaylar gönderilir."))),
+  h("div", {}, h("button", { class: "ana" }, t("Kaydet"))));
 }
 
 async function noktalarSayfasi(yeni) {
@@ -293,14 +239,14 @@ async function noktalarSayfasi(yeni) {
     class: "ana",
     onclick() {
       form.hidden = !form.hidden;
-      ac.textContent = form.hidden ? "Uç nokta ekle" : (document.documentElement.lang === "en" ? "Cancel" : "Vazgeç");
+      ac.textContent = form.hidden ? t("Uç nokta ekle") : t("Vazgeç");
       form.querySelector("input").focus();
     },
-  }, "Uç nokta ekle");
+  }, t("Uç nokta ekle"));
   ana.replaceChildren(
-    h("div", { class: "baslik" }, h("h1", {}, (document.documentElement.lang === "en" ? "Endpoints" : "Uç noktalar")), duzenler() ? ac : null),
+    h("div", { class: "baslik" }, h("h1", {}, t("Uç noktalar")), duzenler() ? ac : null),
     form,
-    ...(data.length ? data.map((n) => noktaSatiri(n, n.id === yeni?.id ? yeni : null)) : [h("p", { class: "soluk" }, duzenler() ? "Henüz uç nokta yok. Olayların gönderileceği ilk adresi ekle." : "Henüz uç nokta yok.")]),
+    ...(data.length ? data.map((n) => noktaSatiri(n, n.id === yeni?.id ? yeni : null)) : [h("p", { class: "soluk" }, duzenler() ? t("Henüz uç nokta yok. Olayların gönderileceği ilk adresi ekle.") : t("Henüz uç nokta yok."))]),
   );
 }
 
@@ -308,13 +254,13 @@ async function noktalarSayfasi(yeni) {
 
 function teslimSatiri(teslim, adresler) {
   const [yazi, sinif] = DURUM[teslim.status];
-  const sonraki = teslim.next_attempt_at && teslim.attempts ? [", sonraki deneme ", zaman(teslim.next_attempt_at)] : null;
+  const sonraki = teslim.next_attempt_at && teslim.attempts ? [t(", sonraki deneme "), zaman(teslim.next_attempt_at)] : null;
   return h("tr", {},
     h("td", {}, h("a", { href: `#/teslim/${teslim.id}` }, teslim.event_type)),
     h("td", { class: "uzun" }, adresler.get(teslim.endpoint_id) ?? teslim.endpoint_id,
-      teslim.status !== "delivered" && teslim.last_result ? h("div", { class: "soluk" }, `Son sonuç: ${teslim.last_result}`, sonraki) : null),
+      teslim.status !== "delivered" && teslim.last_result ? h("div", { class: "soluk" }, t("Son sonuç: {0}", cevir(teslim.last_result)), sonraki) : null),
     h("td", { class: sinif }, yazi),
-    h("td", { class: "sayi" }, String(teslim.attempts), h("span", { class: "etiket" }, " deneme")),
+    h("td", { class: "sayi" }, String(teslim.attempts), h("span", { class: "etiket" }, t(" deneme"))),
     h("td", { class: "soluk" }, zaman(teslim.created_at)));
 }
 
@@ -334,11 +280,11 @@ async function teslimlerSayfasi(parametreler) {
   };
 
   const govde = h("tbody");
-  const bos = h("p", { class: "soluk", hidden: true }, "Bu süzgece uyan teslim yok.");
+  const bos = h("p", { class: "soluk", hidden: true }, t("Bu süzgece uyan teslim yok."));
   let imlec = null;
   let eskiler = [];
   const sorgu = (ek) => `/deliveries?${new URLSearchParams({ ...Object.fromEntries(parametreler), limit: SAYFA, ...ek })}`;
-  const daha = dugme("Daha eskileri göster", async () => {
+  const daha = dugme(t("Daha eskileri göster"), async () => {
     const sayfa = await istek(sorgu({ before: imlec }));
     imlec = sayfa.next_before;
     eskiler.push(...sayfa.data.map((t) => teslimSatiri(t, adresler)));
@@ -360,13 +306,13 @@ async function teslimlerSayfasi(parametreler) {
   };
   await yenile();
   ana.replaceChildren(
-    h("div", { class: "baslik" }, h("h1", {}, (document.documentElement.lang === "en" ? "Deliveries" : "Teslimler"))),
+    h("div", { class: "baslik" }, h("h1", {}, t("Teslimler"))),
     h("div", { class: "suzgec" },
-      secim("status", "Durum", [["", "Hepsi"], ...Object.entries(DURUM).map(([k, [metin]]) => [k, metin])]),
-      secim("endpoint", "Uç nokta", [["", "Hepsi"], ...adresler])),
+      secim("status", t("Durum"), [["", t("Hepsi")], ...Object.entries(DURUM).map(([k, [metin]]) => [k, metin])]),
+      secim("endpoint", t("Uç nokta"), [["", t("Hepsi")], ...adresler])),
     h("table", { class: "teslimler" },
-      h("thead", {}, h("tr", {}, ["Olay", "Uç nokta", "Durum", "Deneme", "Oluşturuldu"].map((b) =>
-        h("th", { scope: "col", class: b === "Deneme" ? "sayi" : null }, b)))),
+      h("thead", {}, h("tr", {}, [t("Olay"), t("Uç nokta"), t("Durum"), t("Deneme"), t("Oluşturuldu")].map((b) =>
+        h("th", { scope: "col", class: b === t("Deneme") ? "sayi" : null }, b)))),
       govde),
     bos, daha);
   return yenile;
@@ -385,27 +331,27 @@ async function teslimSayfasi(id) {
   const [yazi, sinif] = DURUM[teslim.status];
   ana.replaceChildren(
     h("div", { class: "baslik" }, h("h1", {}, teslim.event_type),
-      duzenler() ? dugme("Yeniden gönder", async () => {
+      duzenler() ? dugme(t("Yeniden gönder"), async () => {
         await istek(`/deliveries/${id}/retry`, "POST");
         await teslimSayfasi(id);
       }, "ana") : null),
     h("dl", {},
-      h("dt", {}, "Durum"), h("dd", { class: sinif }, yazi),
-      h("dt", {}, "Adres"), h("dd", {}, h("a", { href: `#/teslimler?endpoint=${teslim.endpoint_id}` }, teslim.url)),
-      h("dt", {}, "Olay kimliği"), h("dd", {}, h("code", {}, teslim.event_id)),
-      h("dt", {}, "Oluşturuldu"), h("dd", {}, zaman(teslim.created_at)),
-      ...(teslim.next_attempt_at ? [h("dt", {}, "Sıradaki deneme"), h("dd", {}, zaman(teslim.next_attempt_at))] : [])),
-    h("h2", {}, "Denemeler"),
+      h("dt", {}, t("Durum")), h("dd", { class: sinif }, yazi),
+      h("dt", {}, t("Adres")), h("dd", {}, h("a", { href: `#/teslimler?endpoint=${teslim.endpoint_id}` }, teslim.url)),
+      h("dt", {}, t("Olay kimliği")), h("dd", {}, h("code", {}, teslim.event_id)),
+      h("dt", {}, t("Oluşturuldu")), h("dd", {}, zaman(teslim.created_at)),
+      ...(teslim.next_attempt_at ? [h("dt", {}, t("Sıradaki deneme")), h("dd", {}, zaman(teslim.next_attempt_at))] : [])),
+    h("h2", {}, t("Denemeler")),
     teslim.history.length
       ? h("div", { class: "kaydir" }, h("table", {},
-        h("thead", {}, h("tr", {}, ["Zaman", "Süre", "Sonuç", "Alıcının cevabı"].map((b) => h("th", { scope: "col" }, b)))),
+        h("thead", {}, h("tr", {}, [t("Zaman"), t("Süre"), t("Sonuç"), t("Alıcının cevabı")].map((b) => h("th", { scope: "col" }, b)))),
         h("tbody", {}, teslim.history.map((d) => h("tr", {},
           h("td", {}, zaman(d.at)),
           h("td", {}, `${d.duration_ms} ms`),
-          h("td", { class: d.status >= 200 && d.status < 300 ? "iyi" : "kotu" }, d.error ?? `HTTP ${d.status}`),
-          h("td", { class: "uzun" }, d.response ?? h("span", { class: "soluk" }, "Boş")))))))
-      : h("p", { class: "soluk" }, "Henüz denenmedi."),
-    h("h2", {}, "Gönderilen gövde"),
+          h("td", { class: d.status >= 200 && d.status < 300 ? "iyi" : "kotu" }, cevir(d.error) ?? `HTTP ${d.status}`),
+          h("td", { class: "uzun" }, d.response ?? h("span", { class: "soluk" }, t("Boş"))))))))
+      : h("p", { class: "soluk" }, t("Henüz denenmedi.")),
+    h("h2", {}, t("Gönderilen gövde")),
     h("pre", {}, bicimle(teslim.body)));
   return () => (teslim.status === "pending" ? teslimSayfasi(id) : null);
 }
@@ -425,7 +371,7 @@ function gonderSayfasi() {
       return { type: tur.value.trim(), data: JSON.parse(veri.value) };
     } catch {
       veri.focus();
-      throw new Hata("Veri geçerli bir JSON değil. Metinler çift tırnak içinde olmalı, son virgül olmamalı.");
+      throw new Hata(t("Veri geçerli bir JSON değil. Metinler çift tırnak içinde olmalı, son virgül olmamalı."));
     }
   };
   const form = h("form", {
@@ -437,38 +383,38 @@ function gonderSayfasi() {
         taslak = { tur: tur.value, veri: veri.value };
         uyar();
         sonuc.replaceChildren(...(deliveries
-          ? [`${deliveries} uç noktaya gönderiliyor. `, ben.role === "publisher" ? "" : h("a", { href: "#/teslimler" }, "Teslimlere bak")]
-          : ["Kabul edildi ama bu türü bekleyen açık bir uç nokta yok."]));
+          ? [t("Uç noktaya gönderiliyor: {0}. ", deliveries), ben.role === "publisher" ? "" : h("a", { href: "#/teslimler" }, t("Teslimlere bak"))]
+          : [t("Kabul edildi ama bu türü bekleyen açık bir uç nokta yok.")]));
       } catch (hata) {
         uyar(hata.message);
       }
     },
   },
-  h("label", {}, "Olay türü", tur, h("small", {}, ben.events.length
-    ? `Bu anahtarla şunlar gönderilebilir: ${ben.events.join(", ")}`
-    : "Noktayla ayrılır. siparis.* bekleyen uç noktalara siparis.odendi de gider.")),
-  h("label", {}, "Veri (JSON)", veri),
+  h("label", {}, t("Olay türü"), tur, h("small", {}, ben.events.length
+    ? t("Bu anahtarla şunlar gönderilebilir: {0}", ben.events.join(", "))
+    : t("Noktayla ayrılır. siparis.* bekleyen uç noktalara siparis.odendi de gider."))),
+  h("label", {}, t("Veri (JSON)"), veri),
   h("div", { class: "dugmeler" },
-    h("button", { class: "ana" }, (document.documentElement.lang === "en" ? "Send" : "Gönder")),
-    dugme("curl komutunu kopyala", async (kendisi) => {
+    h("button", { class: "ana" }, t("Gönder")),
+    dugme(t("curl komutunu kopyala"), async (kendisi) => {
       const govde = JSON.stringify(oku()).replaceAll("'", "'\\''");
       await navigator.clipboard.writeText(`curl ${location.origin}/v1/events -H "Authorization: Bearer $KANCA_TOKEN" -d '${govde}'`);
-      kendisi.textContent = "Kopyalandı";
-      setTimeout(() => (kendisi.textContent = "curl komutunu kopyala"), 1500);
+      kendisi.textContent = t("Kopyalandı");
+      setTimeout(() => (kendisi.textContent = t("curl komutunu kopyala")), 1500);
     })),
   sonuc);
-  ana.replaceChildren(h("div", { class: "baslik" }, h("h1", {}, (document.documentElement.lang === "en" ? "Send event" : "Olay gönder"))), form);
+  ana.replaceChildren(h("div", { class: "baslik" }, h("h1", {}, t("Olay gönder"))), form);
 }
 
 // Yönetim
 
 /** Yeni kullanıcı için boş, düzenlerken dolu gelir. */
 function kullaniciFormu(kisi, bitince) {
-  const ad = h("input", { required: true, maxlength: "60", value: kisi?.name, placeholder: "Ayşe ya da mağaza uygulaması" });
+  const ad = h("input", { required: true, maxlength: "60", value: kisi?.name, placeholder: t("Ayşe ya da mağaza uygulaması") });
   const yetki = h("select", { onchange: () => sigdir() },
     Object.entries(YETKI).map(([k, [adi, ne]]) => h("option", { value: k, selected: k === (kisi?.role ?? "publisher") }, `${adi}: ${ne}`)));
   const olaylar = h("input", { placeholder: "siparis.*", value: kisi?.events.join(", ") });
-  const olayKutusu = h("label", {}, "Gönderebileceği olay türleri", olaylar, h("small", {}, "Virgülle ayır. Boş bırakırsan hepsini gönderebilir."));
+  const olayKutusu = h("label", {}, t("Gönderebileceği olay türleri"), olaylar, h("small", {}, t("Virgülle ayır. Boş bırakırsan hepsini gönderebilir.")));
   const sigdir = () => (olayKutusu.hidden = yetki.value === "viewer");
   sigdir();
   return h("form", {
@@ -485,15 +431,15 @@ function kullaniciFormu(kisi, bitince) {
         uyar(hata.message);
       }
     },
-  }, h("label", {}, "Ad", ad), h("label", {}, "Yetki", yetki), olayKutusu, h("div", {}, h("button", { class: "ana" }, (document.documentElement.lang === "en" ? "Save" : "Kaydet"))));
+  }, h("label", {}, t("Ad"), ad), h("label", {}, t("Yetki"), yetki), olayKutusu, h("div", {}, h("button", { class: "ana" }, t("Kaydet"))));
 }
 
 function anahtarKutusu(anahtar) {
-  return h("div", {}, h("p", {}, "Erişim anahtarı yalnızca şimdi görünür, kopyalayıp sakla."),
+  return h("div", {}, h("p", {}, t("Erişim anahtarı yalnızca şimdi görünür, kopyalayıp sakla.")),
     h("code", { class: "anahtar" }, anahtar),
-    h("div", { class: "dugmeler" }, dugme((document.documentElement.lang === "en" ? "Copy" : "Kopyala"), async (kendisi) => {
+    h("div", { class: "dugmeler" }, dugme(t("Kopyala"), async (kendisi) => {
       await navigator.clipboard.writeText(anahtar);
-      kendisi.textContent = "Kopyalandı";
+      kendisi.textContent = t("Kopyalandı");
     })));
 }
 
@@ -501,28 +447,28 @@ function kullaniciSatiri(kisi, yeni) {
   const yol = `/users/${kisi.id}`;
   const form = kullaniciFormu(kisi, yonetimSayfasi);
   const kutu = h("div", {}, yeni ? anahtarKutusu(yeni.token) : null);
-  const bilgi = [YETKI[kisi.role][0], kisi.events.length ? kisi.events.join(", ") : null, `anahtarı …${kisi.token_ending}`];
+  const bilgi = [YETKI[kisi.role][0], kisi.events.length ? kisi.events.join(", ") : null, t("anahtarı …{0}", kisi.token_ending)];
   return h("section", { class: "nokta" },
     h("div", { class: "ust" }, h("strong", { class: "adres" }, kisi.name), kisi.enabled
-      ? h("span", { class: "soluk durum" }, ...(kisi.last_used_at ? ["Son kullanım ", zaman(kisi.last_used_at)] : ["Hiç kullanılmadı"]))
-      : h("span", { class: "kotu durum" }, (document.documentElement.lang === "en" ? "Disabled" : "Kapalı"))),
+      ? h("span", { class: "soluk durum" }, ...(kisi.last_used_at ? [t("Son kullanım "), zaman(kisi.last_used_at)] : [t("Hiç kullanılmadı")]))
+      : h("span", { class: "kotu durum" }, t("Kapalı"))),
     h("p", { class: "soluk" }, bilgi.filter(Boolean).join(" · ")),
     h("div", { class: "dugmeler" },
-      dugme("Düzenle", async (kendisi) => {
+      dugme(t("Düzenle"), async (kendisi) => {
         form.hidden = !form.hidden;
-        kendisi.textContent = form.hidden ? "Düzenle" : (document.documentElement.lang === "en" ? "Cancel" : "Vazgeç");
+        kendisi.textContent = form.hidden ? t("Düzenle") : t("Vazgeç");
         if (!form.hidden) form.querySelector("input").focus();
       }),
-      dugme("Anahtarı yenile", async () => {
-        if (!confirm(`${kisi.name} için yeni anahtar üretilsin mi? Eskisi hemen geçersiz olur.`)) return;
+      dugme(t("Anahtarı yenile"), async () => {
+        if (!confirm(t("{0} için yeni anahtar üretilsin mi? Eskisi hemen geçersiz olur.", kisi.name))) return;
         kutu.replaceChildren(anahtarKutusu((await istek(`${yol}/token/rotate`, "POST")).token));
       }),
-      dugme(kisi.enabled ? (document.documentElement.lang === "en" ? "Close" : "Kapat") : "Aç", async () => {
+      dugme(kisi.enabled ? t("Kapat") : t("Aç"), async () => {
         await istek(yol, "PATCH", { enabled: !kisi.enabled });
         await yonetimSayfasi();
       }),
-      dugme((document.documentElement.lang === "en" ? "Delete" : "Sil"), async () => {
-        if (!confirm(`${kisi.name} silinsin mi? Anahtarı hemen geçersiz olur.`)) return;
+      dugme(t("Sil"), async () => {
+        if (!confirm(t("{0} silinsin mi? Anahtarı hemen geçersiz olur.", kisi.name))) return;
         await istek(yol, "DELETE");
         await yonetimSayfasi();
       }, "kotu")),
@@ -532,7 +478,7 @@ function kullaniciSatiri(kisi, yeni) {
 const kayitSatiri = (k) => h("tr", {},
   h("td", { class: "soluk" }, zaman(k.at)),
   h("td", {}, h("strong", {}, k.user), ` ${YAPTI[k.action] ?? k.action}`),
-  h("td", { class: "uzun" }, k.action.startsWith("delivery.") ? h("a", { href: `#/teslim/${k.target}` }, `Teslim ${k.target}`) : k.target));
+  h("td", { class: "uzun" }, k.action.startsWith("delivery.") ? h("a", { href: `#/teslim/${k.target}` }, t("Teslim {0}", k.target)) : k.target));
 
 async function yonetimSayfasi(yeni) {
   const [kisiler, sunucular, kayit] = await Promise.all([istek("/users"), istek("/servers"), istek("/log?limit=20")]);
@@ -542,13 +488,13 @@ async function yonetimSayfasi(yeni) {
     class: "ana",
     onclick() {
       form.hidden = !form.hidden;
-      ac.textContent = form.hidden ? "Kullanıcı ekle" : (document.documentElement.lang === "en" ? "Cancel" : "Vazgeç");
+      ac.textContent = form.hidden ? t("Kullanıcı ekle") : t("Vazgeç");
       if (!form.hidden) form.querySelector("input").focus();
     },
-  }, "Kullanıcı ekle");
+  }, t("Kullanıcı ekle"));
   const govde = h("tbody", {}, kayit.data.map(kayitSatiri));
   let imlec = kayit.next_before;
-  const daha = dugme("Daha eskileri göster", async () => {
+  const daha = dugme(t("Daha eskileri göster"), async () => {
     const sayfa = await istek(`/log?limit=50&before=${imlec}`);
     govde.append(...sayfa.data.map(kayitSatiri));
     imlec = sayfa.next_before;
@@ -556,19 +502,19 @@ async function yonetimSayfasi(yeni) {
   });
   daha.hidden = imlec == null;
   ana.replaceChildren(
-    h("div", { class: "baslik" }, h("h1", {}, "Kullanıcılar"), ac),
+    h("div", { class: "baslik" }, h("h1", {}, t("Kullanıcılar")), ac),
     form,
     ...(kisiler.data.length ? kisiler.data.map((k) => kullaniciSatiri(k, k.id === yeni?.id ? yeni : null))
-      : [h("p", { class: "soluk" }, "Henüz kullanıcı yok. Her uygulamaya ve kişiye ayrı anahtar verirsen birini kapatmak ötekileri etkilemez.")]),
-    h("h2", {}, "Sunucular"),
+      : [h("p", { class: "soluk" }, t("Henüz kullanıcı yok. Her uygulamaya ve kişiye ayrı anahtar verirsen birini kapatmak ötekileri etkilemez."))]),
+    h("h2", {}, t("Sunucular")),
     h("div", { class: "kaydir" }, h("table", {},
-      h("thead", {}, h("tr", {}, ["Sunucu", "Uç nokta", "Açıldığı zaman"].map((b) => h("th", { scope: "col", class: b === "Uç nokta" ? "sayi" : null }, b)))),
+      h("thead", {}, h("tr", {}, [t("Sunucu"), t("Uç nokta"), t("Açıldığı zaman")].map((b) => h("th", { scope: "col", class: b === t("Uç nokta") ? "sayi" : null }, b)))),
       h("tbody", {}, sunucular.data.map((s) => h("tr", {},
-        h("td", {}, s.name, s.id === sunucular.this ? h("span", { class: "soluk" }, " (bu sayfayı açan)") : null),
+        h("td", {}, s.name, s.id === sunucular.this ? h("span", { class: "soluk" }, t(" (bu sayfayı açan)")) : null),
         h("td", { class: "sayi" }, String(s.endpoints)),
         h("td", { class: "soluk" }, zaman(s.started_at))))))),
-    h("h2", {}, "Kim ne yaptı"),
-    kayit.data.length ? h("div", { class: "kaydir" }, h("table", {}, govde)) : h("p", { class: "soluk" }, "Henüz bir değişiklik yapılmadı."),
+    h("h2", {}, t("Kim ne yaptı")),
+    kayit.data.length ? h("div", { class: "kaydir" }, h("table", {}, govde)) : h("p", { class: "soluk" }, t("Henüz bir değişiklik yapılmadı.")),
     daha);
 }
 
@@ -590,7 +536,7 @@ async function ciz() {
     } catch (hata) {
       if (sessionStorage.getItem("anahtar") == null) return;
       uyar(hata.message);
-      return ana.replaceChildren(h("p", {}, "Sayfa yüklenemedi."), dugme("Yeniden dene", ciz));
+      return ana.replaceChildren(h("p", {}, t("Sayfa yüklenemedi.")), dugme(t("Yeniden dene"), ciz));
     }
     if (benim !== sayac) return;
   }
@@ -617,7 +563,7 @@ async function ciz() {
   } catch (hata) {
     if (sessionStorage.getItem("anahtar") == null) return;
     uyar(hata.message);
-    ana.replaceChildren(h("p", {}, "Sayfa yüklenemedi."), dugme("Yeniden dene", ciz));
+    ana.replaceChildren(h("p", {}, t("Sayfa yüklenemedi.")), dugme(t("Yeniden dene"), ciz));
   }
 }
 
@@ -634,7 +580,10 @@ function tekrarla(benim, yenile) {
   }, YENILEME_MS);
 }
 
-document.getElementById("cik").before(temaDugmesi());
+document.title = t("kanca");
+for (const e of document.querySelectorAll("[data-t]")) e.textContent = t(e.textContent);
+for (const e of document.querySelectorAll("[data-t-aria]")) e.setAttribute("aria-label", t(e.getAttribute("aria-label")));
+document.getElementById("cik").before(dilDugmesi(), temaDugmesi());
 document.getElementById("cik").addEventListener("click", () => {
   cikis();
   uyar();

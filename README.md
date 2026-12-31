@@ -1,6 +1,68 @@
-# kanca
+# Webhook Delivery
 
 [![test](https://github.com/osmantugraseker35-lab/webhook-delivery/actions/workflows/test.yml/badge.svg)](https://github.com/osmantugraseker35-lab/webhook-delivery/actions/workflows/test.yml)
+
+A self-contained webhook delivery server (called **kanca** in Turkish; the server binary, settings and API keep that name). Your app writes an event once. Picking the receivers, signing ([Standard Webhooks](https://www.standardwebhooks.com/)), retrying while a receiver is down and keeping the history are the server's job. One Rust binary with embedded SQLite and a small web panel, no external queue.
+
+[Türkçe](#türkçe)
+
+## Download
+
+On Windows: [webhook-delivery.exe](https://github.com/osmantugraseker35-lab/webhook-delivery/releases/latest/download/webhook-delivery.exe). No setup; double-click and the server starts with the panel in its own window. Closing the window stops the server.
+
+- It listens on `127.0.0.1` only. The address is in the title bar; if 8080 is taken another port is picked and reused.
+- The panel opens in English. The **Türkçe** button or `?lang=tr` switches, and the choice is remembered. There is a light/dark theme button too.
+- The panel asks for no key. To publish from your own program, add an **Application** user under **Admin** and use its key.
+- Data lives in `%LOCALAPPDATA%\osmantugraseker35-lab\kanca\`.
+- Receivers must be `https` on a public address. Set `KANCA_ALLOW_PRIVATE=true` to try one on your own machine.
+- **Version 0.4.0 and 0.4.1 cannot update themselves. Download the new exe once by hand**; your data stays.
+- The exe is unsigned, so Windows warns on first launch (**More info**, **Run anyway**). It needs WebView2 (included in Windows 11) and asks GitHub for updates on start.
+
+## Try it
+
+Download the archive for your system from the [latest release](https://github.com/osmantugraseker35-lab/webhook-delivery/releases/latest) and run `kanca --dene`. A panel opens with four sample receivers (healthy, flaky, slow, broken) and everything is thrown away on exit. The sample data is in Turkish.
+
+## Running
+
+```sh
+cargo install --git https://github.com/osmantugraseker35-lab/webhook-delivery
+KANCA_TOKEN=a-key-of-at-least-16-characters kanca
+```
+
+With Docker:
+
+```sh
+docker build -t kanca .
+docker run -p 127.0.0.1:8080:8080 -v kanca:/data -e KANCA_PLAIN_HTTP=true \
+  -e KANCA_TOKEN=a-key-of-at-least-16-characters -e KANCA_DB_KEY="$(cat db.key)" kanca
+```
+
+Create `db.key` once with `openssl rand -base64 32 > db.key`. If it is lost the records cannot be opened.
+
+The default address is `127.0.0.1:8080`. To listen elsewhere give a certificate (`--tls-cert`, `--tls-key`), or `--plain-http` when a TLS proxy sits in front. All settings: `kanca --help`.
+
+## Users
+
+`KANCA_TOKEN` is the setup key that can do everything. Give every person and application its own key under **Admin**: admin (everything), editor (endpoints, resend, publish), publisher (publish only, optionally limited to types such as `order.*`), viewer (read only, no signing secrets). Changes are logged with who made them.
+
+## Behaviour and limits
+
+An event is acknowledged only after it is fsynced; a test kills the server repeatedly under load and checks that every acknowledged event arrives. Several server processes on one machine can share a database: each endpoint is leased to one of them, and the others take over when it dies. Event bodies are limited to 256 KB. There is no replication across machines, and no per-endpoint permissions.
+
+## Privacy and security
+
+- User names, endpoint URLs and descriptions, event bodies, receiver responses and errors, names in the audit log and signing secrets are encrypted in the database (XChaCha20-Poly1305).
+- Not encrypted: event types and filters, `Idempotency-Key` values, timestamps, status codes, server names (the computer name) and record ids.
+- The key comes from `KANCA_DB_KEY`, or is generated in a file: DPAPI-protected on Windows, mode 600 elsewhere (`--key-file` moves it). Without a config folder (Docker) it is written next to the database, so whoever copies the folder can read it. **If you lose the key, the data cannot be recovered.**
+- A 0.3 database is encrypted on first start and cannot go back. Older backups stay in plain text.
+- Outbound connections are only your endpoints and, for the Windows app, the GitHub update check.
+- Another program running under the same Windows account is outside these protections.
+
+## Development
+
+`cargo test` in the root and in `masaustu/`. Load test: `cargo run --release --example yuk`.
+
+## Türkçe
 
 Webhook teslim sunucusu. Uygulaman olayı bir kez kanca'ya yazar; hangi adreslere gideceği, imzalanması, alıcı kapalıysa yeniden denenmesi ve ne olup bittiğinin kaydı kanca'nın işidir.
 
@@ -10,7 +72,7 @@ Tek dosya çalışır, ayrı bir veritabanı ya da kuyruk istemez. Rust ile yaz�
 
 *[English summary below.](#english)*
 
-## İndir
+### İndir
 
 Windows için [webhook-delivery.exe](https://github.com/osmantugraseker35-lab/webhook-delivery/releases/latest/download/webhook-delivery.exe): kurulum istemez, çift tıklayınca sunucu başlar ve panel kendi penceresinde açılır. Pencereyi kapatınca sunucu da kapanır.
 
@@ -19,10 +81,12 @@ Windows için [webhook-delivery.exe](https://github.com/osmantugraseker35-lab/we
 - Panel anahtar sormaz. Kendi programından olay göndermek için **Yönetim** sayfasından "Uygulama" yetkili bir kullanıcı ekle, verilen anahtarı kullan.
 - Kayıtlar `%LOCALAPPDATA%\osmantugraseker35-lab\kanca\` altında durur.
 - Komut satırındaki gibi alıcılar `https` ve genel adres olmalı. Kendi makinendeki bir alıcıyı denemek için `KANCA_ALLOW_PRIVATE=true` ortam değişkenini ver.
+- 0.4.0 ve 0.4.1 kendini güncelleyemez: yeni exe'yi bir kez elle indir. Kayıtlar yerinde kalır.
+- Panel ve pencere İngilizce açılır; **Türkçe** düğmesi ya da `?lang=tr` ile değişir, seçim hatırlanır.
 - Exe imzalı olmadığı için Windows ilk açılışta uyarır: **Ek bilgi**, sonra **Yine de çalıştır**.
 - WebView2 ister (Windows 11'de hazır). Açılışta güncelleme için GitHub'a bağlanır.
 
-## Denemek için
+### Denemek için
 
 [Son sürümden](https://github.com/osmantugraseker35-lab/webhook-delivery/releases/latest) sistemine uygun dosyayı indir, aç ve çalıştır:
 
@@ -32,7 +96,7 @@ kanca --dene
 
 Tarayıcıda dolu bir panel açılır: biri hep çalışan, biri ara sıra bakıma giren, biri yavaş, biri hep hata veren dört alıcı ve birkaç sipariş. **Olay gönder** sayfasından kendin de olay yollayıp yeniden denemeleri izleyebilirsin. Kapatınca hepsi silinir.
 
-## Çalıştırma
+### Çalıştırma
 
 ```sh
 cargo install --git https://github.com/osmantugraseker35-lab/kanca
@@ -59,7 +123,7 @@ kanca --addr 0.0.0.0:8443 --tls-cert zincir.pem --tls-key anahtar.pem
 
 TLS 1.2 ve 1.3 sunulur, sertifika dosyaları yenilenince yeniden başlatmadan alınır. Sertifikasız dışarı açılmaz. Önünde TLS'li bir ters vekil varsa (ya da Docker'da olduğu gibi kapalı bir ağdaysa) `--plain-http` ya da `KANCA_PLAIN_HTTP=true` ile bunu kabul edersin.
 
-## Gizlilik ve güvenlik
+### Gizlilik ve güvenlik
 
 - Kullanıcı adları, uç nokta adresleri ve açıklamaları, olay gövdeleri, alıcı cevapları ve hataları, denetim kaydındaki adlar ve imza anahtarları veritabanında XChaCha20-Poly1305 ile şifreli durur.
 - Şifresiz kalanlar: olay türleri, uç noktanın dinlediği türler, `Idempotency-Key` değerleri, zamanlar, durum kodları, sunucu adları (bilgisayar adı) ve kayıt kimlikleri.
@@ -70,7 +134,7 @@ TLS 1.2 ve 1.3 sunulur, sertifika dosyaları yenilenince yeniden başlatmadan al
 - Dışarıya yalnızca senin eklediğin alıcılara ve (pencereli sürümde) açılışta güncelleme için GitHub'a bağlanır. Güncelleme isteğinde kullanıcı ya da kayıt bilgisi gitmez.
 - Aynı Windows hesabında çalışan başka bir program bu korumaların dışındadır.
 
-## Kullanıcılar
+### Kullanıcılar
 
 `KANCA_TOKEN` her şeyi yapabilen kurulum anahtarıdır. Panelin **Yönetim** sayfasından her kişiye ve uygulamaya ayrı anahtar verilir:
 
@@ -83,7 +147,7 @@ TLS 1.2 ve 1.3 sunulur, sertifika dosyaları yenilenince yeniden başlatmadan al
 
 Anahtar bir kez gösterilir, veritabanında yalnızca SHA-256 özeti durur. Bir anahtar kapatılınca, yenilenince ya da silinince ötekiler etkilenmez. Yönetici ekledikten sonra sunucu `KANCA_TOKEN` verilmeden de açılır, bu durumda son yönetici silinemez. Uç noktalarda ve kullanıcılarda kimin ne değiştirdiği, imza anahtarına kimin baktığı aynı sayfada yazar.
 
-## Birden çok sunucu
+### Birden çok sunucu
 
 Aynı makinede istediğin kadar kanca aynı veritabanını açabilir:
 
@@ -98,7 +162,7 @@ Kapatılan sunucu elindekileri hemen devreder, sürüm yükseltirken sırayla ye
 
 Bunun koruduğu şey süreçtir, makine değil. Makine ya da diski giderse ikisi de durur. Dosya ağ diskinde olamaz, SQLite'ın WAL kipi ortak bellek ister.
 
-## Kullanım
+### Kullanım
 
 Alıcıyı ekle. Cevaptaki `secret`, alıcının imzayı doğrulayacağı anahtardır.
 
@@ -137,7 +201,7 @@ curl localhost:8080/v1/events -H "Authorization: Bearer $KANCA_TOKEN" \
 | `GET /v1/servers` | Çalışan sunucular ve baktıkları uç nokta sayısı |
 | `GET /metrics` | Prometheus ölçümleri, her sunucununki ayrı |
 
-## Alıcı tarafı
+### Alıcı tarafı
 
 İstekler [Standard Webhooks](https://www.standardwebhooks.com/) biçiminde imzalanır, o belirtimin hazır kütüphaneleri kullanılabilir. Elle doğrulamak da birkaç satır:
 
@@ -156,7 +220,7 @@ def dogrula(secret: str, headers, body: bytes) -> bool:
 
 2xx dışındaki her cevap başarısız sayılır. Aynı olay nadiren iki kez gelebilir, `webhook-id` değerini saklayıp tekrarları atla.
 
-## Davranış
+### Davranış
 
 - **En az bir kez teslim.** Kabul edilen olay, sunucu o anda öldürülse bile gönderilir. İstek gidip sonucu yazılamadan süreç ölürse aynı istek bir daha gider.
 - **Yeniden deneme.** Varsayılan aralıklar 5 sn, 5 dk, 30 dk, 2 sa, 5 sa, 10 sa, 14 sa; her birine %20'ye kadar sapma eklenir. Alıcının `Retry-After` isteği daha uzunsa ona uyulur.
@@ -165,7 +229,7 @@ def dogrula(secret: str, headers, body: bytes) -> bool:
 - **İç ağa istek gitmez.** Yalnızca `https` ve genel IP adresleri kabul edilir. Denetim ad çözümlemesinden sonra yapılır, sonradan iç adrese yönlendirilen bir alan adı da işe yaramaz. Yönlendirmeler izlenmez.
 - **Sıra garantisi yok.** Yeniden denenen bir olay, ondan sonra yayınlananın arkasına düşebilir.
 
-## Nasıl çalışıyor
+### Nasıl çalışıyor
 
 Yazmaların hepsi tek iş parçacığından geçer. O sırada bekleyen işler tek bir SQLite işleminde toplanır, her biri kendi savepoint'inde çalışır, hepsi için diske bir kez `fsync` yapılır ve cevaplar ancak ondan sonra döner. Eşzamanlı istek arttıkça bir `fsync`'e düşen olay da artar:
 
@@ -182,7 +246,7 @@ Tablo 0.3 ile ölçüldü. 0.4'te şifreleme yüzünden 64 ve üstü istemcide a
 
 Dağıtıcı bellekte yalnızca her uç noktanın bir sonraki teslim zamanını ve yoldaki istekleri tutar. Sıranın kendisi veritabanındadır, bu yüzden yeniden başlatmanın özel bir kurtarma adımı yok.
 
-## Testler
+### Testler
 
 ```sh
 cargo test
@@ -192,23 +256,9 @@ cargo test
 
 [tests/ortak.rs](tests/ortak.rs) yük altında sunucu ekleyip çıkarır. Hiçbiri çökmediği için her olay her alıcıya tam bir kez gitmek zorundadır.
 
-## Sınırlar
+### Sınırlar
 
 Sunucular aynı makinede olmak zorunda, makineler arası çoğaltma yok. Olay gövdesi en çok 256 KB. Kullanıcı uç noktaların hepsini görür, uç nokta başına yetki verilemez. 0.2 ve öncesi aynı veritabanını yeni sürümle birlikte açamaz, yükseltirken önce eskisini kapat.
-
-## English
-
-A self-contained webhook delivery server: persist an event once, and kanca signs it ([Standard Webhooks](https://www.standardwebhooks.com/)), fans it out to matching endpoints, retries with backoff, disables dead endpoints and keeps a full attempt history. One Rust binary with embedded SQLite and a small web panel, no external queue.
-
-On Windows there is also [webhook-delivery.exe](https://github.com/osmantugraseker35-lab/webhook-delivery/releases/latest/download/webhook-delivery.exe), the same server and panel in its own window. It listens on `127.0.0.1` only (the address is in the title bar), needs no key for the panel, and keeps data under `%LOCALAPPDATA%\osmantugraseker35-lab\kanca\`. To publish from your own program, add an application user under **Yönetim** and use its key. The exe is unsigned, so Windows warns on first launch (**More info**, **Run anyway**). It needs WebView2 and checks GitHub for updates on start.
-
-**Privacy and security.** User names, endpoint URLs and descriptions, event bodies, receiver responses, audit log names and signing secrets are encrypted in the database (XChaCha20-Poly1305). Event types, idempotency keys, timestamps and status codes are not. The key comes from `KANCA_DB_KEY`, or is generated in a file (DPAPI on Windows, mode 600 elsewhere); **if you lose it, the data cannot be recovered**. A 0.3 database is encrypted on first start and cannot go back. The CLI listens on `127.0.0.1` by default; use `--tls-cert` and `--tls-key` to listen elsewhere, or `--plain-http` behind a TLS proxy. Outbound connections are only your endpoints and, for the Windows app, the GitHub update check.
-
-Try it without any setup: download a [release](https://github.com/osmantugraseker35-lab/webhook-delivery/releases/latest) and run `kanca --dene`. It opens a panel with sample receivers (one healthy, one flaky, one slow, one broken) and throws everything away on exit.
-
-Every person and application gets its own key with a role (admin, editor, publisher, viewer), keys can be limited to certain event types, and changes are logged with who made them. Several server processes on the same machine can share one database: each endpoint is leased to one of them, so nothing is sent twice when servers join or leave, and the rest take over within seconds when one dies.
-
-An event is acknowledged only after it is fsynced. Concurrent writes share one fsync (group commit), which takes throughput from about 350 events/s with a single client to about 12,000 events/s with 256 clients on a desktop i5. A test repeatedly kills the server process under load and checks that every acknowledged event still reaches the receiver.
 
 ## Lisans
 

@@ -1,6 +1,7 @@
 //! kanca'nın panelini kendi penceresinde açar; sunucu da bu sürecin içinde çalışır.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod lang;
 mod net;
 mod private;
 // Güncelleme modülü başlatıcıyla ortaktır, burada hepsi kullanılmaz.
@@ -40,6 +41,8 @@ enum Signal {
     Stopped(Result<(), String>),
     Restart,
     Show,
+    /// Panelde dil değişti.
+    Language,
     /// Pencere kapanırken sayfa boşaltıldı.
     Unloaded,
 }
@@ -84,14 +87,13 @@ fn busy(error: &str) -> bool {
 
 fn explain(error: &str) -> String {
     let reason = if wry::webview_version().is_err() {
-        "Bu program Microsoft Edge WebView2 ister. Windows 11'de hazır gelir, Windows 10'da \
-         https://go.microsoft.com/fwlink/p/?LinkId=2124703 adresinden kurulabilir."
+        lang::WEBVIEW2
     } else if busy(error) {
-        "Program arka planda tam kapanmamış olabilir. Birkaç saniye sonra yeniden deneyin."
+        lang::BUSY
     } else {
-        "Beklenmeyen bir sorun çıktı."
+        lang::UNEXPECTED
     };
-    format!("Pencere açılamadı.\n\n{reason}\n\nAyrıntı: {error}")
+    format!("{}\n\n{}\n\n{}: {error}", lang::t(lang::NO_WINDOW), lang::t(reason), lang::t(lang::DETAIL))
 }
 
 fn run(exe: Option<PathBuf>, show: usize) -> Result<(), Box<dyn std::error::Error>> {
@@ -100,6 +102,7 @@ fn run(exe: Option<PathBuf>, show: usize) -> Result<(), Box<dyn std::error::Erro
     let data = PathBuf::from(local).join("osmantugraseker35-lab").join(NAME);
     std::fs::create_dir_all(&data)?;
     private::lock(&data)?;
+    lang::load(&data);
     if let Ok(log) = std::fs::File::create(data.join("kanca.log")) {
         tracing_subscriber::fmt().with_target(false).with_ansi(false).with_writer(Mutex::new(log)).init();
     }
@@ -114,7 +117,7 @@ fn run(exe: Option<PathBuf>, show: usize) -> Result<(), Box<dyn std::error::Erro
     let mut attempt = 0;
     let (window, webview) = loop {
         let window = WindowBuilder::new()
-            .with_title("Webhook Delivery")
+            .with_title(lang::t(lang::TITLE))
             .with_window_icon(Icon::from_resource(1, None).ok())
             .with_inner_size(LogicalSize::new(1280.0, 820.0))
             .build(&event_loop)?;
@@ -122,8 +125,16 @@ fn run(exe: Option<PathBuf>, show: usize) -> Result<(), Box<dyn std::error::Erro
         let restart = event_loop.create_proxy();
         let unloaded = event_loop.create_proxy();
         let built = WebViewBuilder::new_with_web_context(&mut context)
-            .with_html(page("Sunucu başlatılıyor…", None))
+            .with_html(page(lang::t(lang::STARTING), None))
             .with_initialization_script(sign_in(&token))
+            .with_ipc_handler({
+                let data = data.clone();
+                let proxy = event_loop.create_proxy();
+                move |request| {
+                    lang::choose(&data, request.body());
+                    let _ = proxy.send_event(Signal::Language);
+                }
+            })
             .with_additional_browser_args(BROWSER_ARGS)
             // Form geçmişi uç nokta adreslerini diske düz metin yazardı.
             .with_general_autofill_enabled(false)
@@ -167,9 +178,9 @@ fn run(exe: Option<PathBuf>, show: usize) -> Result<(), Box<dyn std::error::Erro
     // Güncellemeye her açılışta bir kez, arayüzü bekletmeden ve sessizce bakılır.
     if let Some(exe) = exe {
         thread::spawn(move || {
-            update::cleanup("webhook-delivery", &exe);
+            update::cleanup(NAME, &exe);
             let mut fetch = |url: &str, sink: &mut dyn Write| net::get(url, sink);
-            let _ = update::update("webhook-delivery", &exe, env!("CARGO_PKG_VERSION"), &mut fetch, &update::starts);
+            let _ = update::update(NAME, &exe, env!("CARGO_PKG_VERSION"), &mut fetch, &update::starts);
         });
     }
 
@@ -199,8 +210,8 @@ fn run(exe: Option<PathBuf>, show: usize) -> Result<(), Box<dyn std::error::Erro
             }
             Event::UserEvent(Signal::Ready(port)) if !closing => {
                 let address = format!("http://127.0.0.1:{port}");
-                window.set_title(&format!("Webhook Delivery - {address}"));
                 *origin.lock().unwrap() = Some(format!("{address}/"));
+                window.set_title(&title(Some(&address)));
                 let _ = webview.load_url(&format!("{address}/"));
             }
             Event::UserEvent(Signal::Stopped(result)) => {
@@ -213,18 +224,21 @@ fn run(exe: Option<PathBuf>, show: usize) -> Result<(), Box<dyn std::error::Erro
                     return;
                 }
                 *origin.lock().unwrap() = None;
-                window.set_title("Webhook Delivery");
+                window.set_title(&title(None));
                 match result {
                     // Kapanırken yeniden açıldıysa sunucu baştan başlar.
                     Ok(()) => (stop, running) = (Some(start(&data, &token, proxy.clone())), true),
                     Err(error) => {
-                        let _ = webview.load_html(&page("Sunucu durdu", Some(&error)));
+                        let _ = webview.load_html(&page(lang::t(lang::STOPPED), Some(&error)));
                     }
                 }
             }
             Event::UserEvent(Signal::Restart) if !running => {
-                let _ = webview.load_html(&page("Sunucu başlatılıyor…", None));
+                let _ = webview.load_html(&page(lang::t(lang::STARTING), None));
                 (stop, running) = (Some(start(&data, &token, proxy.clone())), true);
+            }
+            Event::UserEvent(Signal::Language) => {
+                window.set_title(&title(origin.lock().unwrap().as_deref().map(|url| url.trim_end_matches('/'))));
             }
             Event::UserEvent(Signal::Show) => {
                 if closing {
@@ -272,20 +286,29 @@ fn sign_in(token: &str) -> String {
 }
 
 /// Sunucu yokken gösterilen sayfa. `error` varsa yeniden başlatma düğmesi çıkar.
+fn title(address: Option<&str>) -> String {
+    let name = lang::t(lang::TITLE);
+    address.map_or_else(|| name.into(), |address| format!("{name} - {address}"))
+}
+
 fn page(title: &str, error: Option<&str>) -> String {
     let detail = error.map_or_else(String::new, |error| {
         let error = error.replace('&', "&amp;").replace('<', "&lt;");
         format!(
-            "<p>Panel şu an çalışmıyor, olaylar da kabul edilmiyor. Kayıtlı olanlar diskte duruyor.</p>\
-             <p class=ayrinti>{error}</p><a href=\"{RESTART}\">Yeniden başlat</a>"
+            "<p>{}</p>\
+             <p class=ayrinti>{error}</p><a href=\"{RESTART}\">{}</a>",
+            lang::t(lang::STOPPED_NOTE),
+            lang::t(lang::RESTART)
         )
     });
     format!(
-        "<!doctype html><meta charset=utf-8><meta name=color-scheme content=\"light dark\"><title>kanca</title>\
+        "<!doctype html><html lang={}><meta charset=utf-8><meta name=color-scheme content=\"light dark\"><title>{}</title>\
          <style>body{{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:20vh auto;padding:0 1.5rem}}\
          h1{{font-size:1.3rem}}.ayrinti{{opacity:.65;overflow-wrap:anywhere}}\
          a{{display:inline-block;border:1px solid;border-radius:6px;padding:.4rem 1rem;color:inherit;text-decoration:none}}</style>\
-         <h1>{title}</h1>{detail}"
+         <h1>{title}</h1>{detail}",
+        lang::code(),
+        lang::t(lang::TITLE)
     )
 }
 
@@ -336,6 +359,20 @@ mod tests {
         let html = page("Sunucu durdu", Some("<script>x</script>"));
         assert!(!html.contains("<script>"));
         assert!(html.contains(RESTART));
-        assert!(!page("Sunucu başlatılıyor…", None).contains(RESTART));
+        assert!(!page(lang::t(lang::STARTING), None).contains(RESTART));
+    }
+
+    #[test]
+    fn dil_secilmediyse_ingilizce_secilince_kalici() {
+        let data = std::env::temp_dir().join(format!("kanca-masaustu-dil-{}", std::process::id()));
+        std::fs::create_dir_all(&data).unwrap();
+        lang::load(&data);
+        assert!(page(lang::t(lang::STOPPED), Some("x")).contains("Restart"));
+        lang::choose(&data, "tr");
+        lang::choose(&data, "<script>");
+        lang::load(&data);
+        assert!(page(lang::t(lang::STOPPED), Some("x")).contains("Yeniden başlat"));
+        lang::choose(&data, "en");
+        std::fs::remove_dir_all(data).unwrap();
     }
 }

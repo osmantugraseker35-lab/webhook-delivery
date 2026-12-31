@@ -36,7 +36,7 @@ pub fn serve(data: &Path, token: &str, stop: oneshot::Receiver<()>, ready: impl 
             result = server.run(async {
                 let _ = stop.await;
             }) => result.map_err(text),
-            () = CRASHED.notified() => Err("Beklenmeyen bir hata oldu.".into()),
+            () = CRASHED.notified() => Err(crate::lang::t(crate::lang::CRASH).into()),
         }
     });
     runtime.shutdown_timeout(Duration::from_secs(2));

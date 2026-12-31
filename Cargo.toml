@@ -1,11 +1,11 @@
 [package]
 name = "kanca"
-version = "0.4.0"
+version = "0.4.2"
 edition = "2024"
 description = "Webhook teslim sunucusu: kalıcı kuyruk, imza, yeniden deneme"
 rust-version = "1.89"
 license = "MIT"
-repository = "https://github.com/osmantugraseker35-lab/kanca"
+repository = "https://github.com/osmantugraseker35-lab/webhook-delivery"
 
 [dependencies]
 axum = { version = "0.8.9", features = ["macros"] }
