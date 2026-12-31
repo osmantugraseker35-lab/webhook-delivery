@@ -91,10 +91,13 @@ async fn bind(data: &Path) -> std::io::Result<TcpListener> {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::sync::mpsc;
+    use std::sync::{Mutex, PoisonError, mpsc};
     use std::thread;
 
     use super::*;
+
+    /// Testlerin hepsi 8080'i dener, aynı anda çalışırlarsa birbirinin portunu görür.
+    static PORTS: Mutex<()> = Mutex::new(());
 
     fn folder(name: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!("kanca-masaustu-{name}-{}", std::process::id()));
@@ -103,21 +106,24 @@ mod tests {
         path
     }
 
-    #[tokio::test]
-    async fn dolu_port_atlanir_ve_secilen_hatirlanir() {
+    #[test]
+    fn dolu_port_atlanir_ve_secilen_hatirlanir() {
+        let _ports = PORTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
         let data = folder("port");
         let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let busy_port = busy.local_addr().unwrap().port();
         fs::write(data.join("port.txt"), busy_port.to_string()).unwrap();
-        let first = bind(&data).await.unwrap().local_addr().unwrap().port();
+        let first = runtime.block_on(bind(&data)).unwrap().local_addr().unwrap().port();
         assert_ne!(first, busy_port);
-        let second = bind(&data).await.unwrap().local_addr().unwrap();
+        let second = runtime.block_on(bind(&data)).unwrap().local_addr().unwrap();
         assert_eq!(second.port(), first);
         assert!(second.ip().is_loopback());
     }
 
     #[test]
     fn durdurulunca_ve_cokunce_port_bosalir() {
+        let _ports = PORTS.lock().unwrap_or_else(PoisonError::into_inner);
         let data = folder("durma");
         for crash in [false, true] {
             let (stop, stopped) = oneshot::channel();
@@ -137,6 +143,7 @@ mod tests {
 
     #[test]
     fn bozuk_veritabani_hata_dondurur() {
+        let _ports = PORTS.lock().unwrap_or_else(PoisonError::into_inner);
         let data = folder("bozuk");
         fs::write(data.join("kanca.db"), "bu bir veritabanı değil".repeat(100)).unwrap();
         let (_stop, stopped) = oneshot::channel();
