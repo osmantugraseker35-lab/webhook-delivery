@@ -220,7 +220,7 @@ Webhook teslim sunucusu. Uygulaman olayı bir kez kanca'ya yazar; hangi adresler
 
 Tek dosya çalışır, ayrı bir veritabanı ya da kuyruk istemez. Rust ile yazıldı, verileri SQLite'ta tutar.
 
-### İndir
+## İndir
 
 Windows için [webhook-delivery.exe](https://github.com/osmantugraseker35-lab/webhook-delivery/releases/latest/download/webhook-delivery.exe): kurulum istemez, çift tıklayınca sunucu başlar ve panel kendi penceresinde açılır. Pencereyi kapatınca sunucu da kapanır.
 
@@ -234,7 +234,7 @@ Windows için [webhook-delivery.exe](https://github.com/osmantugraseker35-lab/we
 - Exe imzalı olmadığı için Windows ilk açılışta uyarır: **Ek bilgi**, sonra **Yine de çalıştır**.
 - WebView2 ister (Windows 11'de hazır). Açılışta güncelleme için GitHub'a bağlanır.
 
-### Denemek için
+## Denemek için
 
 [Son sürümden](https://github.com/osmantugraseker35-lab/webhook-delivery/releases/latest) sistemine uygun dosyayı indir, aç ve çalıştır:
 
@@ -244,7 +244,7 @@ kanca --dene
 
 Tarayıcıda dolu bir panel açılır: biri hep çalışan, biri ara sıra bakıma giren, biri yavaş, biri hep hata veren dört alıcı ve birkaç sipariş. **Olay gönder** sayfasından kendin de olay yollayıp yeniden denemeleri izleyebilirsin. Kapatınca hepsi silinir.
 
-### Çalıştırma
+## Çalıştırma
 
 ```sh
 cargo install --git https://github.com/osmantugraseker35-lab/webhook-delivery
@@ -271,7 +271,7 @@ kanca --addr 0.0.0.0:8443 --tls-cert zincir.pem --tls-key anahtar.pem
 
 TLS 1.2 ve 1.3 sunulur, sertifika dosyaları yenilenince yeniden başlatmadan alınır. Sertifikasız dışarı açılmaz. Önünde TLS'li bir ters vekil varsa (ya da Docker'da olduğu gibi kapalı bir ağdaysa) `--plain-http` ya da `KANCA_PLAIN_HTTP=true` ile bunu kabul edersin.
 
-### Gizlilik ve güvenlik
+## Gizlilik ve güvenlik
 
 - Kullanıcı adları, uç nokta adresleri ve açıklamaları, olay gövdeleri, alıcı cevapları ve hataları, denetim kaydındaki adlar ve imza anahtarları veritabanında XChaCha20-Poly1305 ile şifreli durur.
 - Şifresiz kalanlar: olay türleri, uç noktanın dinlediği türler, `Idempotency-Key` değerleri, zamanlar, durum kodları, sunucu adları (bilgisayar adı) ve kayıt kimlikleri.
@@ -282,7 +282,7 @@ TLS 1.2 ve 1.3 sunulur, sertifika dosyaları yenilenince yeniden başlatmadan al
 - Dışarıya yalnızca senin eklediğin alıcılara ve (pencereli sürümde) açılışta güncelleme için GitHub'a bağlanır. Güncelleme isteğinde kullanıcı ya da kayıt bilgisi gitmez.
 - Aynı Windows hesabında çalışan başka bir program bu korumaların dışındadır.
 
-### Kullanıcılar
+## Kullanıcılar
 
 `KANCA_TOKEN` her şeyi yapabilen kurulum anahtarıdır. Panelin **Yönetim** sayfasından her kişiye ve uygulamaya ayrı anahtar verilir:
 
@@ -295,7 +295,7 @@ TLS 1.2 ve 1.3 sunulur, sertifika dosyaları yenilenince yeniden başlatmadan al
 
 Anahtar bir kez gösterilir, veritabanında yalnızca SHA-256 özeti durur. Bir anahtar kapatılınca, yenilenince ya da silinince ötekiler etkilenmez. Yönetici ekledikten sonra sunucu `KANCA_TOKEN` verilmeden de açılır, bu durumda son yönetici silinemez. Uç noktalarda ve kullanıcılarda kimin ne değiştirdiği, imza anahtarına kimin baktığı aynı sayfada yazar.
 
-### Birden çok sunucu
+## Birden çok sunucu
 
 Aynı makinede istediğin kadar kanca aynı veritabanını açabilir:
 
@@ -310,7 +310,7 @@ Kapatılan sunucu elindekileri hemen devreder, sürüm yükseltirken sırayla ye
 
 Bunun koruduğu şey süreçtir, makine değil. Makine ya da diski giderse ikisi de durur. Dosya ağ diskinde olamaz, SQLite'ın WAL kipi ortak bellek ister.
 
-### Kullanım
+## Kullanım
 
 Alıcıyı ekle. Cevaptaki `secret`, alıcının imzayı doğrulayacağı anahtardır.
 
@@ -349,7 +349,7 @@ curl localhost:8080/v1/events -H "Authorization: Bearer $KANCA_TOKEN" \
 | `GET /v1/servers` | Çalışan sunucular ve baktıkları uç nokta sayısı |
 | `GET /metrics` | Prometheus ölçümleri, her sunucununki ayrı |
 
-### Alıcı tarafı
+## Alıcı tarafı
 
 İstekler [Standard Webhooks](https://www.standardwebhooks.com/) biçiminde imzalanır, o belirtimin hazır kütüphaneleri kullanılabilir. Elle doğrulamak da birkaç satır:
 
@@ -368,7 +368,7 @@ def dogrula(secret: str, headers, body: bytes) -> bool:
 
 2xx dışındaki her cevap başarısız sayılır. Aynı olay nadiren iki kez gelebilir, `webhook-id` değerini saklayıp tekrarları atla.
 
-### Davranış
+## Davranış
 
 - **En az bir kez teslim.** Kabul edilen olay, sunucu o anda öldürülse bile gönderilir. İstek gidip sonucu yazılamadan süreç ölürse aynı istek bir daha gider.
 - **Yeniden deneme.** Varsayılan aralıklar 5 sn, 5 dk, 30 dk, 2 sa, 5 sa, 10 sa, 14 sa; her birine %20'ye kadar sapma eklenir. Alıcının `Retry-After` isteği daha uzunsa ona uyulur.
@@ -377,7 +377,7 @@ def dogrula(secret: str, headers, body: bytes) -> bool:
 - **İç ağa istek gitmez.** Yalnızca `https` ve genel IP adresleri kabul edilir. Denetim ad çözümlemesinden sonra yapılır, sonradan iç adrese yönlendirilen bir alan adı da işe yaramaz. Yönlendirmeler izlenmez.
 - **Sıra garantisi yok.** Yeniden denenen bir olay, ondan sonra yayınlananın arkasına düşebilir.
 
-### Nasıl çalışıyor
+## Nasıl çalışıyor
 
 Yazmaların hepsi tek iş parçacığından geçer. O sırada bekleyen işler tek bir SQLite işleminde toplanır, her biri kendi savepoint'inde çalışır, hepsi için diske bir kez `fsync` yapılır ve cevaplar ancak ondan sonra döner. Eşzamanlı istek arttıkça bir `fsync`'e düşen olay da artar:
 
@@ -394,7 +394,7 @@ Tablo 0.3 ile ölçüldü. 0.4'te şifreleme yüzünden 64 ve üstü istemcide a
 
 Dağıtıcı bellekte yalnızca her uç noktanın bir sonraki teslim zamanını ve yoldaki istekleri tutar. Sıranın kendisi veritabanındadır, bu yüzden yeniden başlatmanın özel bir kurtarma adımı yok.
 
-### Testler
+## Testler
 
 ```sh
 cargo test
@@ -404,7 +404,7 @@ cargo test
 
 [tests/ortak.rs](tests/ortak.rs) yük altında sunucu ekleyip çıkarır. Hiçbiri çökmediği için her olay her alıcıya tam bir kez gitmek zorundadır.
 
-### Sınırlar
+## Sınırlar
 
 Sunucular aynı makinede olmak zorunda, makineler arası çoğaltma yok. Olay gövdesi en çok 256 KB. Kullanıcı uç noktaların hepsini görür, uç nokta başına yetki verilemez. 0.2 ve öncesi aynı veritabanını yeni sürümle birlikte açamaz, yükseltirken önce eskisini kapat.
 
