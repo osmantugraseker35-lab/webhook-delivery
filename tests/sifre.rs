@@ -153,6 +153,36 @@ async fn okuyucu_acikken_temiz_sayilmaz() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn ortusen_yeniden_baslatmalarda_temizlik_okuyucu_kapaninca_biter() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("kanca.db");
+    old_database(&path, 200);
+    let reader = Connection::open(&path).unwrap();
+    reader.execute_batch("BEGIN; SELECT COUNT(*) FROM events;").unwrap();
+
+    let start = async || {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        kanca::start(config(path.clone()), listener).await.unwrap()
+    };
+    // Yeni süreç hep eskisi kapanmadan açılır, dosyayı tek başına tutan olmaz.
+    let first = start().await;
+    let second = start().await;
+    first.run(async {}).await.unwrap();
+    let third = start().await;
+    second.run(async {}).await.unwrap();
+    reader.execute_batch("COMMIT").unwrap();
+
+    let clean = || reader.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap() == 2;
+    let begin = std::time::Instant::now();
+    while !clean() && begin.elapsed() < Duration::from_secs(30) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(clean(), "sunucu açıkken temizlik yeniden denenmedi");
+    assert_no_plaintext(folder.path());
+    third.run(async {}).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn yukseltme_yarida_oldurulse_de_kayit_kaybolmaz() {
     const EVENTS: usize = 20_000;
     let folder = tempfile::tempdir().unwrap();

@@ -8,7 +8,7 @@
 //! kilidi belirler. Ağ diskinde olmaz, WAL ortak bellek ister.
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -33,6 +33,10 @@ const PATIENCE_MS: i32 = 10_000;
 const LOCK_WAIT: Duration = Duration::from_secs(5);
 /// Başka süreçlerin yazıp yazmadığına bu aralıkla bakılır.
 const WATCH_EVERY: Duration = Duration::from_millis(25);
+/// Yarım kalan temizlik bu aralıkla yinelenir.
+const CLEAN_EVERY: Duration = Duration::from_secs(5);
+/// Yinelerken okuyucu en çok bu kadar beklenir; beklerken yazmalar durur.
+const CLEAN_PATIENCE_MS: i32 = 100;
 
 /// Commit sonucunu öğrenince çağırana cevabı yollar.
 type Reply = Box<dyn FnOnce(Result<()>) + Send>;
@@ -52,6 +56,25 @@ struct Readers {
 }
 
 impl Db {
+    /// Şifreleme geçişinden kalan düz metni, engel kalkana kadar arka planda silmeyi dener.
+    fn clean_later(&self, path: PathBuf, vault: Vault) -> Result<()> {
+        let open = Arc::downgrade(&self.readers);
+        thread::Builder::new().name("temizlik".into()).spawn(move || {
+            let mut vacuumed = false;
+            loop {
+                thread::sleep(CLEAN_EVERY);
+                // Deneme sürerken dosyanın ortak kilidi bırakılmaz.
+                let Some(_open) = open.upgrade() else { return };
+                match clean(&path, &vault, &mut vacuumed) {
+                    Ok(true) => return tracing::info!("eski düz metin silindi"),
+                    Ok(false) => {}
+                    Err(error) => tracing::debug!(%error, "temizlik sonra yeniden denenecek"),
+                }
+            }
+        })?;
+        Ok(())
+    }
+
     /// `first`, dosyayı o sırada başka hiçbir süreç kullanmıyorsa çalışır.
     pub fn open(path: &Path, schema: &str, first: &str, keys: &KeySource) -> Result<Db> {
         // Şifreli bir veritabanı için yeni anahtar üretilmez.
@@ -66,6 +89,7 @@ impl Db {
             return Err(Error::Conflict(OLD_SERVER.into()));
         }
         check(&connection)?;
+        let unclean = version(&connection)? < CLEAN;
         let idle = (0..READERS)
             .map(|_| {
                 let connection = reader(path)?;
@@ -75,14 +99,18 @@ impl Db {
             .collect::<Result<_>>()?;
         let (writer, jobs) = mpsc::channel(QUEUE);
         thread::Builder::new().name("yazar".into()).spawn(move || write_loop(connection, jobs))?;
-        Ok(Db {
+        let db = Db {
             writer,
             readers: Arc::new(Readers {
                 idle: Mutex::new(idle),
                 permits: Arc::new(Semaphore::new(READERS)),
                 _lock: lock,
             }),
-        })
+        };
+        if unclean {
+            db.clean_later(path.to_path_buf(), vault)?;
+        }
+        Ok(db)
     }
 
     /// İşi sıraya koyar, diske işlenince sonucunu döndürür. Hata dönen iş geri alınır, aynı gruptakiler etkilenmez.
@@ -228,14 +256,41 @@ fn upgrade(connection: &mut Connection, schema: &str) -> Result<()> {
     // VACUUM'un ara dosyası diske yazılmasın.
     connection.pragma_update(None, "temp_store", "MEMORY")?;
     connection.execute_batch("VACUUM")?;
-    // Başka bir okuyucu açıksa WAL boşaltılamaz ve düz metin orada kalır; sonraki açılışta yinelenir.
-    let busy: i64 = connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
-    if busy != 0 {
-        tracing::warn!("veritabanı başkasınca okunuyor, eski düz metin bir sonraki açılışta silinecek");
-        return Ok(());
+    if !truncate(connection)? {
+        tracing::warn!(
+            "veritabanı başkasınca okunduğu için eski düz metin henüz silinemedi; okuyan kapanana kadar yeniden \
+             denenecek (old plain text is not erased yet because the database is being read; retrying until the \
+             reader closes)"
+        );
     }
-    connection.pragma_update(None, "user_version", CLEAN)?;
     Ok(())
+}
+
+/// WAL boşaltılabildiyse sürümü `CLEAN` yapar. Başka bir okuyucu açıkken boşaltılamaz, düz metin orada kalır.
+fn truncate(connection: &Connection) -> Result<bool> {
+    let busy: i64 = connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+    if busy == 0 {
+        connection.pragma_update(None, "user_version", CLEAN)?;
+    }
+    Ok(busy == 0)
+}
+
+/// `VACUUM` bütün dosyayı yeniden yazdığı için bir kez yapılır, sonra yalnızca WAL boşaltması yinelenir.
+fn clean(path: &Path, vault: &Vault, vacuumed: &mut bool) -> Result<bool> {
+    let mut connection = prepare(path, vault)?;
+    if version(&connection)? == CLEAN {
+        return Ok(true);
+    }
+    if !*vacuumed {
+        connection.pragma_update(None, "temp_store", "MEMORY")?;
+        connection.execute_batch("VACUUM")?;
+        *vacuumed = true;
+    }
+    connection.busy_handler(Some(|tries| {
+        thread::sleep(Duration::from_millis(1));
+        tries < CLEAN_PATIENCE_MS
+    }))?;
+    truncate(&connection)
 }
 
 fn add_log_owner(connection: &Connection) -> Result<()> {
